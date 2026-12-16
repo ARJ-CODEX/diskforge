@@ -1,0 +1,93 @@
+{
+  "author": "A.R.J",
+  "build": {
+    "appId": "com.arj.diskforge",
+    "asar": true,
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libdrm2",
+        "libgbm1",
+        "libasound2"
+      ]
+    },
+    "directories": {
+      "output": "dist"
+    },
+    "extraResources": [
+      {
+        "from": "bin/diskforge-scan",
+        "to": "diskforge-scan"
+      }
+    ],
+    "files": [
+      "main.js",
+      "preload.js",
+      "core.js",
+      "scan.js",
+      "index.html",
+      "style.css",
+      "app.js",
+      "guide.js",
+      "icon-192.png",
+      "icon-512.png",
+      "LICENSE",
+      "GUIDE.md"
+    ],
+    "linux": {
+      "artifactName": "DiskForge-${version}-linux-${arch}.${ext}",
+      "category": "System",
+      "description": "DiskForge by A.R.J: filesystems and inodes, block devices, SMART health, space analyzer with treemap, SHA-256 duplicate finder, preview-first safe cleanup, trash management, removable-media mount, and sequential benchmark. https://github.com/ARJ-CODEX",
+      "desktop": {
+        "entry": {
+          "Categories": "System;Utility;FileTools;",
+          "Comment": "Ubuntu storage analysis, duplicates, cleanup, and drive health by A.R.J",
+          "Keywords": "disk;storage;duplicates;cleanup;smart;benchmark;ubuntu;",
+          "Name": "DiskForge",
+          "StartupWMClass": "DiskForge"
+        }
+      },
+      "icon": "icon-512.png",
+      "maintainer": "A.R.J <ARJ-CODEX@users.noreply.github.com>",
+      "syncDesktopName": true,
+      "synopsis": "Ubuntu storage analysis, duplicates, safe cleanup, and drive health by A.R.J.",
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "AppImage"
+        },
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "deb"
+        }
+      ]
+    },
+    "productName": "DiskForge"
+  },
+  "description": "DiskForge by A.R.J: Ubuntu storage analysis, filesystems, devices, SMART health, duplicates, safe cleanup, and benchmark.",
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "homepage": "https://github.com/ARJ-CODEX",
+  "main": "main.js",
+  "name": "diskforge",
+  "private": true,
+  "scripts": {
+    "dist:linux": "electron-builder --linux AppImage deb --x64",
+    "start": "electron .",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "version": "1.0.0",
+  "desktopName": "DiskForge"
+}

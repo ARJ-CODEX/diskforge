@@ -1,0 +1,63 @@
+# DiskForge
+
+FORGE brand. Owner and author: A.R.J. Official GitHub: https://github.com/ARJ-CODEX — repository: https://github.com/ARJ-CODEX/diskforge
+
+Ubuntu storage analysis and care by A.R.J. A native Linux desktop application
+(AppImage and .deb) with filesystem and inode usage, block devices, SMART
+drive health where available, a space analyzer with treemap, a SHA-256
+duplicate finder, preview-first safe cleanup, trash management,
+removable-media mount and unmount, and a sequential disk benchmark.
+
+Official GitHub: https://github.com/ARJ-CODEX
+
+## Highlights
+
+- **Overview** — root and home usage, filesystem and device counts, trash size.
+- **Filesystems** — every real mounted filesystem: type, total, used, free,
+  use percentage, and inode usage. Unreported values are stated, not estimated.
+- **Devices and health** — disks and partitions with model, size, media type,
+  transport, filesystem, label, and mount point. SMART health only when
+  `smartctl` is installed and returns data; otherwise an honest explanation.
+  Removable media mount/unmount via `udisksctl` with confirmation; system
+  disks are never touched.
+- **Space analyzer** — treemap of top-level folders, largest folders and
+  files, large files untouched for over 90 days, file-type breakdown.
+  Symbolic links are never followed; permission errors are counted; scans are
+  bounded and cancellable. Powered by a bundled Rust scanner with an identical
+  Node fallback.
+- **Duplicate finder** — equal-size files hashed with SHA-256; only identical
+  hashes group. Nothing is deleted automatically; one specific copy can be
+  moved to trash after exact confirmation.
+- **Cleanup** — dry-run preview of application cache, thumbnail cache, and
+  trash. Allowlisted paths only, symbolic links refused, exact-item
+  confirmation, expiring plans.
+- **Benchmark** — sequential write/read on a temporary home file, always
+  deleted afterwards, with the page-cache caveat stated.
+
+## Safety model
+
+No shell commands are accepted from the interface. The renderer is sandboxed
+with context isolation and no Node integration; the Content Security Policy
+blocks all network connections. Every action is a named, validated IPC
+operation in the main process, and destructive actions need an explicit
+confirmation showing the exact items. DiskForge works fully offline.
+
+## Install
+
+Download the AppImage or .deb from the release assets, verify `SHA256SUMS`,
+then run the AppImage or install the .deb with your package manager.
+Builds are unsigned; no trusted Linux signing identity is claimed.
+
+## Guide
+
+See [GUIDE.md](GUIDE.md). The same guide is available inside the app.
+
+## License
+
+Proprietary A.R.J License. See [LICENSE](LICENSE).
+
+## Contributor credit
+
+A verified bug reporter may opt in to be credited by chosen display name and
+GitHub profile as a development contributor. A.R.J remains the owner. See
+[CONTRIBUTING.md](CONTRIBUTING.md) and [CONTRIBUTORS.md](CONTRIBUTORS.md).

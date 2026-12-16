@@ -1,0 +1,8 @@
+node_modules/
+dist/
+rust/target/
+.sim-home/
+*.AppImage
+*.deb
+.tmp/
+.sim-home2/

@@ -1,0 +1,14 @@
+'use strict';
+window.DF_GUIDE = [
+  ['Overview', 'Root and home filesystem usage, filesystem count, disk and partition count, and trash size. Viewing changes nothing.'],
+  ['Filesystems', 'Every real mounted filesystem with type, total, used, free, use percentage, and inode usage. Temporary kernel filesystems are omitted. A filesystem can be full by inodes even when bytes remain; both are shown.'],
+  ['Devices and health', 'Block devices and partitions with model, size, rotational or solid-state indication, transport, filesystem, label, and mount point. SMART health is shown only when the smartctl tool is installed and returns data; otherwise DiskForge states that plainly and estimates nothing. Removable media can be mounted or unmounted with confirmation when udisksctl is available. System disks are never touched.'],
+  ['Space analyzer', 'Scan your home folder, Downloads, Documents, or a folder you choose. Results include a treemap of top-level folders, largest folders and files, a file-type breakdown, and large files untouched for over 90 days. Symbolic links are never followed, permission errors are counted and reported, and every scan can be cancelled. This view is read-only.'],
+  ['Duplicate finder', 'Files of equal size are hashed with SHA-256; only identical hashes are grouped. Nothing is ever deleted automatically. You may reveal a file, or move one specific copy to the trash after confirming that exact file. Scans are bounded and cancellable.'],
+  ['Cleanup', 'Dry-run preview first: application cache, thumbnail cache, and trash items with exact sizes. Only allowlisted paths inside your cache and trash folders can be removed. Symbolic links are refused, the confirmation lists the exact items, and cleanup plans expire after five minutes. Cancelling changes nothing.'],
+  ['Trash', 'Trash size and item count are shown in Overview and Cleanup. Emptying the trash uses the same preview, exact-item confirmation, and expiring plan as every other cleanup.'],
+  ['Benchmark', 'A sequential write and read test on a temporary file in your home folder, removed afterwards even on cancel. Read speed includes the operating system page cache, so results are indicative rather than laboratory measurements.'],
+  ['Safety', 'No shell commands are accepted from the interface. The renderer is sandboxed with context isolation; every action is a named, validated operation in the main process. DiskForge works fully offline and sends no data anywhere.'],
+  ['Support and Pro', 'DiskForge is free to use. A Pro and sponsor path is prepared in the Support view; no checkout, license activation, or wallet is active until A.R.J publishes official details.'],
+  ['Contributor credit', 'A verified bug reporter may opt in to be credited by chosen display name and GitHub profile as a development contributor. A.R.J remains the owner. Official GitHub: https://github.com/ARJ-CODEX'],
+];
