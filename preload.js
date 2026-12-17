@@ -1,6 +1,7 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('diskForge', {
+  reportExitState: state => { ipcRenderer.invoke('back-law:state', state).catch(() => {}); },
   overview: () => ipcRenderer.invoke('df:overview'),
   filesystems: () => ipcRenderer.invoke('df:filesystems'),
   devices: () => ipcRenderer.invoke('df:devices'),

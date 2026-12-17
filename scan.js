@@ -153,10 +153,12 @@ async function findDuplicates(root, opts = {}) {
     }
     if (i % 25 === 0) onProgress({ phase: 'hash', files: i, total: candidates.length, bytes: hashedBytes });
   }
-  const groups = core.duplicateGroups(hashed, minSize).slice(0, 200);
+  const allGroups = core.duplicateGroups(hashed, minSize);
+  const groups = allGroups.slice(0, 200);
   return { cancelled: false, root, minSize, scanned, candidates: candidates.length,
     hashed: hashed.length, hashedBytes, errors: errors + hashErrors, truncated,
-    groups, reclaimable: groups.reduce((a, g) => a + g.reclaimable, 0),
+    groups, totalGroups: allGroups.length, groupsTruncated: allGroups.length > groups.length,
+    reclaimable: allGroups.reduce((a, g) => a + g.reclaimable, 0),
     engine: 'Node fallback' };
 }
 

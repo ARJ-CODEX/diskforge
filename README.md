@@ -61,3 +61,19 @@ Proprietary A.R.J License. See [LICENSE](LICENSE).
 A verified bug reporter may opt in to be credited by chosen display name and
 GitHub profile as a development contributor. A.R.J remains the owner. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and [CONTRIBUTORS.md](CONTRIBUTORS.md).
+
+## Version 1.0.1 — closing and unsaved changes
+
+Closing the DiskForge window always asks **Stay** or **Exit** first, so the
+app never closes by accident from its main screen. The question is
+stronger when there are unsaved changes or work is running, and choosing
+Stay leaves everything untouched. Internal Back/navigation is immediate
+unless unsaved data or a running operation would be lost. If a disk job is running, exiting cancels it and waits for cleanup before closing.
+After you confirm Exit, DiskForge stops its own helper processes and waits
+for cleanup, so no zombie or orphaned processes are left behind. Saved
+data and settings are preserved.
+
+Download DiskForge 1.0.1 (AppImage or .deb, Linux x86_64, unsigned) from
+the official releases page:
+https://github.com/ARJ-CODEX/diskforge/releases — verify your download
+against the published `SHA256SUMS` before installing.

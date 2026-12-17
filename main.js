@@ -2,6 +2,7 @@
 // DiskForge main process by A.R.J. Sandboxed renderer, narrow validated IPC,
 // no shell anywhere: every external tool is spawned with an argument array.
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const { installBackLaw, killChildrenAndWait, waitUntil, killChildTree, watchChildExit } = require('./back-law');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
@@ -35,17 +36,23 @@ function findTool(candidates) {
 function run(cmd, args, timeoutMs = 20000) {
   return new Promise(resolve => {
     let out = '', err = '', done = false, child;
-    try { child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }); }
+    try { child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); }
     catch (e) { return resolve({ code: -1, out, err: String(e) }); }
     children.add(child);
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, timeoutMs);
+    let hardTimer = null;
+    const timer = setTimeout(() => {
+      killChildTree(child, 'SIGKILL');
+      hardTimer = setTimeout(() => finish(-1), 1500);
+    }, timeoutMs);
+    const cancelExitWatch = watchChildExit(child, code => finish(code));
     child.stdout.on('data', d => { if (out.length < 8_000_000) out += d; });
     child.stderr.on('data', d => { if (err.length < 200_000) err += d; });
     child.on('error', e => finish(-1, String(e)));
     child.on('close', code => finish(code == null ? -1 : code));
     function finish(code, e) {
       if (done) return; done = true;
-      clearTimeout(timer); children.delete(child);
+      clearTimeout(timer); if (hardTimer) clearTimeout(hardTimer);
+      cancelExitWatch(); children.delete(child);
       resolve({ code, out, err: e || err });
     }
   });
@@ -62,11 +69,19 @@ function runScanner(args, job, timeoutMs = 600000) {
     const bin = scannerPath();
     if (!bin) return resolve(null);
     let child, buffer = '', result = null, done = false;
-    try { child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] }); }
+    try { child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); }
     catch { return resolve(null); }
     children.add(child);
     job.child = child;
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, timeoutMs);
+    let hardTimer = null;
+    const timer = setTimeout(() => {
+      killChildTree(child, 'SIGKILL');
+      hardTimer = setTimeout(() => finish(null), 1500);
+    }, timeoutMs);
+    const cancelExitWatch = watchChildExit(child, code => {
+      if (job.token.cancelled) return finish({ cancelled: true });
+      finish(code === 0 ? result : null);
+    });
     child.stdout.on('data', d => {
       buffer += d;
       let i;
@@ -88,7 +103,8 @@ function runScanner(args, job, timeoutMs = 600000) {
     });
     function finish(value) {
       if (done) return; done = true;
-      clearTimeout(timer); children.delete(child);
+      clearTimeout(timer); if (hardTimer) clearTimeout(hardTimer);
+      cancelExitWatch(); children.delete(child);
       resolve(value);
     }
   });
@@ -116,7 +132,8 @@ async function smart() {
       reason: 'SMART health tool (smartctl) is not installed on this system, so drive health cannot be read. No values are estimated.' };
   }
   if (!lastDevices.length) await devices();
-  const disks = lastDevices.filter(d => d.type === 'disk' && d.path).slice(0, 8);
+  const allDisks = lastDevices.filter(d => d.type === 'disk' && d.path);
+  const disks = allDisks.slice(0, 8);
   const drives = [];
   for (const d of disks) {
     const r = await run(tool, ['-j', '-H', '-A', d.path], 30000);
@@ -126,7 +143,8 @@ async function smart() {
       note: parsed && parsed.available ? '' :
         'No SMART data returned. Reading SMART usually needs administrator rights; DiskForge does not elevate silently.' });
   }
-  return { available: true, drives, reason: '' };
+  return { available: true, drives, reason: '', totalDisks: allDisks.length,
+    truncated: allDisks.length > disks.length };
 }
 
 async function dirSizes(paths) {
@@ -199,7 +217,18 @@ function makePlan(items) {
   plans.set(id, { items, expires: Date.now() + 5 * 60 * 1000 });
   return id;
 }
-async function executePlan(planId) {
+/* Mutating operations share the scan job claim: cleanup, mount and
+   trash-duplicate must not run during a scan/benchmark or each other.
+   Claimed before the plan is consumed so a refused plan can be retried. */
+async function withDiskClaim(kind, fn) {
+  if (activeJob) throw new Error('Another disk job is already running. Cancel it or wait for it to finish, then try again.');
+  const claim = { id: ++jobSeq, kind, token: { cancelled: false }, child: null };
+  activeJob = claim;
+  try { return await fn(); }
+  finally { if (activeJob === claim) activeJob = null; }
+}
+async function executePlan(planId) { return withDiskClaim('cleanup', () => executePlanClaimed(planId)); }
+async function executePlanClaimed(planId) {
   const plan = plans.get(planId);
   plans.delete(planId);
   if (!plan || plan.expires < Date.now()) throw new Error('This cleanup plan expired. Scan again.');
@@ -210,6 +239,13 @@ async function executePlan(planId) {
       if (!core.isSafeCleanTarget(HOME, item.path)) throw new Error('Blocked unsafe path');
       const st = await fsp.lstat(item.path);
       if (st.isSymbolicLink()) throw new Error('Refused symbolic link');
+      // Lexical checks cannot see symlinked intermediate directories
+      // (for example ~/.cache -> /etc). Resolve and re-check the real
+      // path against the real home before removing anything.
+      const realHome = await fsp.realpath(HOME);
+      const realTarget = await fsp.realpath(item.path);
+      if (!core.isSafeCleanTarget(realHome, realTarget))
+        throw new Error('Blocked unsafe path');
       await fsp.rm(item.path, { recursive: true, force: false });
       freed += item.bytes || 0;
       results.push({ label: item.label, ok: true });
@@ -235,16 +271,28 @@ async function resolveScanRoot(mode) {
 }
 
 async function startJob(kind, mode, extra = {}) {
+  // Claim synchronously BEFORE any await (folder dialog, lstat, realpath):
+  // checking first and assigning after an await let two concurrent calls
+  // both pass the guard and run scans at once.
   if (activeJob) throw new Error('Another scan is already running. Cancel it first.');
-  const root = await resolveScanRoot(mode);
-  if (!root) return { cancelledPick: true };
-  if (!core.isSafeScanRoot(root)) throw new Error('That location cannot be scanned.');
-  const st = await fsp.lstat(root).catch(() => null);
+  const claim = { id: ++jobSeq, kind, token: { cancelled: false }, child: null, claiming: true };
+  activeJob = claim;
+  try { return await startJobClaimed(kind, mode, extra, claim); }
+  finally { if (activeJob === claim) activeJob = null; }
+}
+async function startJobClaimed(kind, mode, extra, claim) {
+  const pickedRoot = await resolveScanRoot(mode);
+  if (!pickedRoot) return { cancelledPick: true };
+  if (!core.isSafeScanRoot(pickedRoot)) throw new Error('That location cannot be scanned.');
+  const st = await fsp.lstat(pickedRoot).catch(() => null);
   if (!st || !st.isDirectory() || st.isSymbolicLink()) {
     throw new Error('The chosen folder does not exist or is not a readable directory.');
   }
-  const job = { id: ++jobSeq, kind, token: { cancelled: false }, child: null };
-  activeJob = job;
+  // A symlinked intermediate directory could still lead into /proc, /sys
+  // or /dev; scan the resolved real path after re-checking it.
+  const root = await fsp.realpath(pickedRoot);
+  if (!core.isSafeScanRoot(root)) throw new Error('That location cannot be scanned.');
+  const job = claim; job.claiming = false;
   try {
     let result = null;
     if (kind === 'analyze') {
@@ -265,12 +313,11 @@ async function startJob(kind, mode, extra = {}) {
       }
     }
     return { jobId: job.id, root, ...(result || { cancelled: true }) };
-  } finally {
-    if (activeJob === job) activeJob = null;
-  }
+  } finally { /* claim released by startJob wrapper */ }
 }
 
-async function mountAction(devicePath, action) {
+async function mountAction(devicePath, action) { return withDiskClaim('mount', () => mountActionClaimed(devicePath, action)); }
+async function mountActionClaimed(devicePath, action) {
   if (!core.validateDevicePath(devicePath)) throw new Error('Invalid device');
   if (!['mount', 'unmount'].includes(action)) throw new Error('Invalid action');
   const dev = lastDevices.find(d => d.path === devicePath);
@@ -290,6 +337,12 @@ async function mountAction(devicePath, action) {
 
 async function benchmark() {
   if (activeJob) throw new Error('Another job is already running. Cancel it first.');
+  const claim = { id: ++jobSeq, kind: 'benchmark', token: { cancelled: false }, child: null, claiming: true };
+  activeJob = claim;
+  try { return await benchmarkClaimed(claim); }
+  finally { if (activeJob === claim) activeJob = null; }
+}
+async function benchmarkClaimed(claim) {
   const mb = Math.min(512, Math.max(16, Number(process.env.DISKFORGE_BENCH_MB) || 128));
   const bytes = mb * 1024 * 1024;
   try {
@@ -298,8 +351,7 @@ async function benchmark() {
       throw new Error('Not enough free space for a safe benchmark file.');
     }
   } catch (e) { if (/Not enough/.test(e.message)) throw e; }
-  const job = { id: ++jobSeq, kind: 'benchmark', token: { cancelled: false }, child: null };
-  activeJob = job;
+  const job = claim; job.claiming = false;
   const file = path.join(HOME, `.diskforge-bench-${crypto.randomBytes(6).toString('hex')}.tmp`);
   try {
     const chunk = crypto.randomBytes(1024 * 1024);
@@ -336,7 +388,6 @@ async function benchmark() {
     throw e;
   } finally {
     await fsp.rm(file, { force: true }).catch(() => {});
-    if (activeJob === job) activeJob = null;
   }
 }
 
@@ -371,7 +422,7 @@ handle('df:dupes', ({ mode, minSize }) => startJob('dupes',
 handle('df:cancel', () => {
   if (!activeJob) return { ok: false };
   activeJob.token.cancelled = true;
-  if (activeJob.child) { try { activeJob.child.kill('SIGTERM'); } catch {} }
+  if (activeJob.child) killChildTree(activeJob.child, 'SIGTERM');
   return { ok: true };
 });
 handle('df:cleanup-scan', () => cleanupScan());
@@ -389,34 +440,60 @@ handle('df:cleanup-plan', ({ items }) => {
   return { planId: makePlan(clean), bytes: clean.reduce((a, i) => a + i.bytes, 0),
     count: clean.length, items: clean };
 });
-handle('df:cleanup-execute', ({ planId }) => executePlan(String(planId)));
+handle('df:cleanup-execute', ({ planId }) => backLawTrack(() => executePlan(String(planId))));
 handle('df:mount-action', ({ devicePath, action }) =>
-  mountAction(String(devicePath), String(action)));
+  backLawTrack(() => mountAction(String(devicePath), String(action))));
 handle('df:benchmark', () => benchmark());
 handle('df:reveal', async ({ target }) => {
   const p = String(target || '');
   if (!path.isAbsolute(p) || p.includes('\0') || !core.isSafeScanRoot(p)) {
     throw new Error('Invalid path');
   }
-  const st = await fsp.lstat(p).catch(() => null);
+  const real = await fsp.realpath(p).catch(() => null);
+  if (!real || !core.isSafeScanRoot(real)) throw new Error('Invalid path');
+  const st = await fsp.lstat(real).catch(() => null);
   if (!st) throw new Error('That item no longer exists.');
-  if (st.isDirectory()) await shell.openPath(p);
-  else shell.showItemInFolder(p);
+  if (st.isDirectory()) await shell.openPath(real);
+  else shell.showItemInFolder(real);
   return { ok: true };
 });
-handle('df:trash-duplicate', async ({ target }) => {
+handle('df:trash-duplicate', ({ target }) => withDiskClaim('trash-duplicate', async () => {
   const p = String(target || '');
   if (!lastDupePaths.has(p)) {
     throw new Error('Only files from the latest duplicate scan can be moved to trash here.');
   }
   const st = await fsp.lstat(p).catch(() => null);
   if (!st || st.isSymbolicLink() || !st.isFile()) throw new Error('Refused: not a regular file.');
+  const real = await fsp.realpath(p).catch(() => null);
+  if (!real || !core.isSafeScanRoot(real)) throw new Error('Refused: not a regular file.');
   await shell.trashItem(p);
   lastDupePaths.delete(p);
   return { ok: true };
-});
+}));
 handle('df:open-home', async () => { await shell.openPath(HOME); return { ok: true }; });
 
+/* Back law (2026-12-17): closing the window asks Stay / Exit first,
+   with stronger wording while work is running; a confirmed exit runs
+   cleanup and waits for it, leaving no zombie processes. */
+let backLawBusy = 0;
+function backLawTrack(fn) {
+  backLawBusy++;
+  return Promise.resolve().then(fn).finally(() => { backLawBusy--; });
+}
+const backLaw = installBackLaw({
+  app, dialog, ipcMain, appName: 'DiskForge',
+  runningDetail: 'A disk job (scan, duplicates, cleanup, mount, or benchmark) is running.',
+  getRunning: () => !!activeJob || backLawBusy > 0,
+  cleanup: async () => {
+    if (activeJob) {
+          activeJob.token.cancelled = true;
+          if (activeJob.child) killChildTree(activeJob.child, 'SIGTERM');
+        }
+        await waitUntil(() => !activeJob, 10000);
+        await waitUntil(() => backLawBusy === 0, 15000);
+        await killChildrenAndWait(children);
+  },
+});
 function createWindow() {
   win = new BrowserWindow({
     width: 1180, height: 800, minWidth: 860, minHeight: 560,
@@ -429,6 +506,7 @@ function createWindow() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
+  backLaw.guard(win);
   win.loadFile(path.join(__dirname, 'index.html'));
   if (process.argv.includes('--smoke')) runSmoke().catch(e => {
     console.error('SMOKE-FAIL ' + e.message); app.quit();
@@ -538,8 +616,8 @@ else {
   app.on('before-quit', () => {
     if (activeJob) {
       activeJob.token.cancelled = true;
-      if (activeJob.child) { try { activeJob.child.kill('SIGTERM'); } catch {} }
+      if (activeJob.child) killChildTree(activeJob.child, 'SIGTERM');
     }
-    for (const c of children) { try { c.kill('SIGTERM'); } catch {} }
+    for (const c of children) killChildTree(c, 'SIGTERM');
   });
 }

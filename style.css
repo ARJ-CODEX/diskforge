@@ -151,3 +151,36 @@ body.reduced-motion *,body.reduced-motion *::before,body.reduced-motion *::after
 td .sub{color:var(--muted);font-size:12px}
 select{min-width:150px}
 @media (max-width:900px){.treemap{height:240px}}
+
+/* Utility classes replacing inline style attributes (blocked by CSP
+   style-src 'self' when emitted through innerHTML). */
+.hero-text{flex:1 1 260px;min-width:0}
+.h19{color:var(--text);font-size:19px;margin:0 0 6px}
+.h17{color:var(--text);font-size:17px}
+.sub{color:var(--muted)}
+.mb14{margin:0 0 14px}.m0{margin:0}.mt0{margin-top:0}
+.mt14{margin-top:14px}.mt16{margin-top:16px}
+.fs12{font-size:12px}.fs14{font-size:14px}
+.tar{text-align:right}.th-use{min-width:150px}
+.amber{color:var(--amber)}.muted{color:var(--muted)}
+.break-all{word-break:break-all}.pad20{padding:20px}
+.meter>i{width:0}
+
+/* Visual overflow audit 2026-12-17: long mount/filesystem strings in card
+   subtitles overflowed their cards at every size. Subtitles, big numbers
+   and headings now wrap anywhere; grid/flex children may shrink. */
+.card{min-width:0}
+.card .sub,.sub,.guide p,.guide h3,.modal,.empty{overflow-wrap:anywhere}
+.card .big,.ring .score{overflow-wrap:anywhere;min-width:0;
+  font-variant-numeric:tabular-nums}
+.grid{grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr))}
+.kv{grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr))}
+.bar-row{grid-template-columns:minmax(0,220px) minmax(0,1fr) minmax(0,110px)}
+.bar-row>*,.item>*,.cat-head>*,.toolbar>*,header>*{min-width:0}
+@media (max-width:900px){.bar-row{grid-template-columns:minmax(0,1fr) minmax(0,90px)}}
+.cat-head .bytes,.item .size{overflow-wrap:anywhere;white-space:normal;
+  text-align:right;font-variant-numeric:tabular-nums}
+header h1,header p,.brand strong,.brand small{overflow-wrap:anywhere}
+.btn{overflow-wrap:anywhere;max-width:100%}
+td,th{overflow-wrap:anywhere}
+input[type=search],select{min-width:min(200px,100%);max-width:100%}

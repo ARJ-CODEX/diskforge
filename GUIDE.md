@@ -1,5 +1,7 @@
 # DiskForge User Guide
 
+Version 1.0.1. Download: https://github.com/ARJ-CODEX/diskforge/releases
+
 Owner: A.R.J  
 Official GitHub: https://github.com/ARJ-CODEX
 
@@ -144,3 +146,7 @@ GitHub profile as a development contributor. A.R.J remains the owner. See
 ## License
 
 Proprietary A.R.J License. See [LICENSE](LICENSE).
+
+## Closing the app and unsaved changes
+
+Closing the DiskForge window always asks Stay or Exit first, so the app never closes by accident from its main screen. The question is stronger when there are unsaved changes or work is running, and choosing Stay leaves everything untouched. Moving between views is immediate; jobs keep running across views. If a disk job is running, exiting cancels it and waits for cleanup (including removing any benchmark temp file) before closing. After you confirm Exit, DiskForge stops its own helper processes and waits for cleanup, so no zombie or orphaned processes are left behind. Your saved data and settings are preserved.

@@ -72,7 +72,29 @@ function show(view, push = true) {
      analyzer: viewAnalyzer, duplicates: viewDuplicates, cleanup: viewCleanup,
      benchmark: viewBenchmark, guide: viewGuide, support: viewSupport }[view])();
 }
-const meter = pct => `<div class="meter"><i style="width:${Math.min(100, Math.max(0, pct))}%"></i></div>`;
+const meter = pct =>
+  `<div class="meter" data-pct="${Math.min(100, Math.max(0, Number(pct) || 0))}"><i></i></div>`;
+/* CSP style-src 'self' blocks inline style attributes in innerHTML, so
+   dynamic widths/positions are carried in data attributes and applied
+   through CSSOM (element.style), which CSP allows. Call after every
+   render that emits meters, treemap cells, or device-depth cells. */
+function applyDynamicStyles(scope = document) {
+  scope.querySelectorAll('.meter[data-pct]').forEach(m => {
+    const fill = m.querySelector('i');
+    if (fill) fill.style.width =
+      Math.min(100, Math.max(0, Number(m.dataset.pct) || 0)) + '%';
+  });
+  scope.querySelectorAll('.treemap-cell').forEach(c => {
+    c.style.left = (Number(c.dataset.x) || 0) + '%';
+    c.style.top = (Number(c.dataset.y) || 0) + '%';
+    c.style.width = (Number(c.dataset.w) || 0) + '%';
+    c.style.height = (Number(c.dataset.h) || 0) + '%';
+    if (/^#[0-9a-f]{6}$/i.test(c.dataset.bg || '')) c.style.background = c.dataset.bg;
+  });
+  scope.querySelectorAll('[data-depth]').forEach(td => {
+    td.style.paddingLeft = (12 + Math.max(0, Number(td.dataset.depth) || 0) * 22) + 'px';
+  });
+}
 const revealBtn = p => `<button class="btn ghost small" data-reveal="${esc(p)}">Reveal</button>`;
 function bindReveal(scope = document) {
   scope.querySelectorAll('[data-reveal]').forEach(b => b.onclick = async () => {
@@ -106,19 +128,19 @@ async function viewOverview() {
           </linearGradient></defs></svg>
           <div class="center"><div class="score" id="rootUsage">${root.percent.toLocaleString('en-US')}%</div>
           <div class="label">root filesystem</div></div></div>
-        <div style="flex:1 1 260px;min-width:0">
-          <h3 style="color:var(--text);font-size:19px;margin:0 0 6px">Storage status: ${band(root.percent)}</h3>
-          <p class="sub" style="color:var(--muted);margin:0 0 14px">
+        <div class="hero-text">
+          <h3 class="h19">Storage status: ${band(root.percent)}</h3>
+          <p class="sub mb14">
             Home: ${esc(o.home)} · Scan engine: ${esc(o.scanner)} ·
             Removable-media tool: ${o.mountToolAvailable ? 'available' : 'not installed'}</p>
-          <div class="toolbar" style="margin:0">
+          <div class="toolbar m0">
             <button class="btn" data-goto="analyzer">Analyze space</button>
             <button class="btn ghost" data-goto="cleanup">Review cleanup</button>
             <button class="btn ghost" id="openHomeBtn">Open home folder</button>
           </div>
         </div>
       </div>
-      <div class="grid" style="margin-top:16px">
+      <div class="grid mt16">
         ${fsCard('Root filesystem', o.root)}
         ${o.homeFs && o.homeFs.mount !== (o.root && o.root.mount) ? fsCard('Home filesystem', o.homeFs) : ''}
         <div class="card"><h3>Filesystems</h3><div class="big">${fmtNum(o.filesystems.length)}</div>
@@ -132,12 +154,13 @@ async function viewOverview() {
       <h2 class="section-title">Mounted filesystems</h2>
       <div class="card">${o.filesystems.slice(0, 8).map(f => `
         <div class="bar-row"><div class="name"><b>${esc(f.mount)}</b>
-          <div class="sub" style="color:var(--muted);font-size:12px">${esc(f.filesystem)} · ${esc(f.fstype)}</div></div>
+          <div class="sub fs12">${esc(f.filesystem)} · ${esc(f.fstype)}</div></div>
           ${meter(f.percent)}
-          <div style="text-align:right"><b>${f.percent.toLocaleString('en-US')}%</b>
-          <div class="sub" style="color:var(--muted);font-size:12px">${fmtBytes(f.avail)} free</div></div></div>`).join('')
+          <div class="tar"><b>${f.percent.toLocaleString('en-US')}%</b>
+          <div class="sub fs12">${fmtBytes(f.avail)} free</div></div></div>`).join('')
         || '<div class="empty">No filesystems reported.</div>'}</div>`;
     document.querySelectorAll('[data-goto]').forEach(b => b.onclick = () => show(b.dataset.goto));
+    applyDynamicStyles($('#content'));
     $('#openHomeBtn').onclick = () => api.openHome().catch(e => toast(cleanErr(e)));
   } catch (e) {
     $('#content').innerHTML = `<div class="empty">Could not read storage: ${esc(cleanErr(e))}</div>`;
@@ -151,7 +174,7 @@ async function viewFilesystems() {
     if (current !== 'filesystems') return;
     $('#content').innerHTML = `<div class="card"><div class="table-wrap"><table>
       <thead><tr><th>Mount</th><th>Device / type</th><th>Used</th><th>Free</th><th>Total</th>
-      <th style="min-width:150px">Use</th><th>Inodes</th></tr></thead><tbody>
+      <th class="th-use">Use</th><th>Inodes</th></tr></thead><tbody>
       ${rows.map(f => `<tr>
         <td><b>${esc(f.mount)}</b></td>
         <td><span class="mono">${esc(f.filesystem)}</span><div class="sub">${esc(f.fstype)}</div></td>
@@ -162,8 +185,9 @@ async function viewFilesystems() {
           : `<b>${f.inodePercent.toLocaleString('en-US')}%</b><div class="sub">${fmtNum(f.inodesUsed)} of ${fmtNum(f.inodesTotal)}</div>`}</td>
       </tr>`).join('') || '<tr><td colspan="7" class="empty">No filesystems reported.</td></tr>'}
       </tbody></table></div>
-      <p class="sub" style="color:var(--muted)">Inode usage matters independently of bytes:
+      <p class="sub">Inode usage matters independently of bytes:
       a filesystem with no free inodes cannot create new files even when space remains.</p></div>`;
+    applyDynamicStyles($('#content'));
   } catch (e) {
     $('#content').innerHTML = `<div class="empty">${esc(cleanErr(e))}</div>`;
   }
@@ -179,12 +203,12 @@ async function viewDevices() {
       ['part', 'disk'].includes(d.type) && d.path &&
       !['/', '/home', '/boot', '/boot/efi'].includes(d.mountpoint);
     $('#content').innerHTML = `
-      <div class="card"><h3 style="color:var(--text);font-size:17px">Block devices</h3>
-      ${dev.error ? `<p class="sub" style="color:var(--amber)">${esc(dev.error)}</p>` : ''}
+      <div class="card"><h3 class="h17">Block devices</h3>
+      ${dev.error ? `<p class="sub amber">${esc(dev.error)}</p>` : ''}
       <div class="table-wrap"><table>
       <thead><tr><th>Device</th><th>Size</th><th>Type</th><th>Filesystem</th><th>Mount</th><th>Media</th><th></th></tr></thead>
       <tbody>${dev.devices.map(d => `<tr>
-        <td style="padding-left:${12 + d.depth * 22}px"><b>${esc(d.name)}</b>
+        <td data-depth="${d.depth}"><b>${esc(d.name)}</b>
           <div class="sub mono">${esc(d.path)}</div>
           ${d.model ? `<div class="sub">${esc(d.model)}</div>` : ''}
           ${d.label ? `<div class="sub">Label: ${esc(d.label)}</div>` : ''}</td>
@@ -200,7 +224,7 @@ async function viewDevices() {
           : `<button class="btn ghost small" data-mount="mount" data-dev="${esc(d.path)}">Mount</button>`) : ''}</td>
       </tr>`).join('') || '<tr><td colspan="7" class="empty">No block devices reported.</td></tr>'}
       </tbody></table></div>
-      <p class="sub" style="color:var(--muted)">${dev.mountToolAvailable
+      <p class="sub">${dev.mountToolAvailable
         ? 'Mount and unmount apply to removable media only and always ask for confirmation. System disks are never touched.'
         : 'The udisksctl tool is not installed on this system, so mounting removable media from DiskForge is unavailable. Devices above are read-only information.'}</p></div>
       <h2 class="section-title">SMART drive health</h2>
@@ -218,7 +242,9 @@ async function viewDevices() {
             : `<div class="path">${esc(d.note)}</div>`}</label>
             ${d.available && d.health ? `<span class="pill ${d.health === 'Passed' ? 'ok' : 'bad'}">${esc(d.health)}</span>` : ''}
             </div>`).join('') || '<div class="empty">No disks to check.</div>')
-        : `<p style="margin:0;color:var(--muted)">${esc(smart.reason)}</p>`}</div>`;
+        : `<p class="m0 muted">${esc(smart.reason)}</p>`}
+        ${smart.truncated ? `<p class="sub">Showing the first 8 of ${smart.totalDisks} disks; SMART was not read for the rest.</p>` : ''}</div>`;
+    applyDynamicStyles($('#content'));
     document.querySelectorAll('[data-mount]').forEach(b => b.onclick = async () => {
       const action = b.dataset.mount, device = b.dataset.dev;
       const ok = await confirmModal(`${action === 'mount' ? 'Mount' : 'Unmount'} removable media?`,
@@ -247,7 +273,7 @@ function jobToolbar(idPrefix, extraHtml = '') {
     </select></label>${extraHtml}
     <button class="btn" id="${idPrefix}Btn">${idPrefix === 'analyze' ? 'Analyze' : 'Find duplicates'}</button>
     <button class="btn danger" id="${idPrefix}Cancel" hidden>Cancel scan</button>
-    <span class="spacer"></span><span class="sub" style="color:var(--muted)" id="${idPrefix}Status"></span>
+    <span class="spacer"></span><span class="sub" id="${idPrefix}Status"></span>
   </div>
   <div class="progress-wrap" id="${idPrefix}Progress" hidden>
     <div class="progress-track"><i id="${idPrefix}Bar"></i></div>
@@ -296,19 +322,19 @@ function treemapHtml(items) {
   layout(clean, 0, 0, 100, 100, total);
   return `<div class="treemap" role="img" aria-label="Treemap of folder sizes">${rects.map((r, i) => `
     <div class="treemap-cell" title="${esc(r.path)} — ${fmtBytes(r.bytes)}"
-      style="left:${r.x}%;top:${r.y}%;width:${r.w}%;height:${r.h}%;background:${TREEMAP_COLORS[i % TREEMAP_COLORS.length]}">
+      data-x="${r.x}" data-y="${r.y}" data-w="${r.w}" data-h="${r.h}" data-bg="${TREEMAP_COLORS[i % TREEMAP_COLORS.length]}">
       ${r.w > 9 && r.h > 11 ? `<b>${esc(r.label)}</b><span>${fmtBytes(r.bytes)}</span>` : ''}
     </div>`).join('')}</div>`;
 }
 const fileRows = files => files.map(f => `<div class="item"><label>
-  <span class="mono" style="word-break:break-all">${esc(f.path)}</span>
+  <span class="mono break-all">${esc(f.path)}</span>
   <span class="path">modified ${fmtDate(f.mtimeMs)}</span></label>
   <span class="size">${fmtBytes(f.bytes)}</span>${revealBtn(f.path)}</div>`).join('');
 
 function viewAnalyzer() {
   $('#content').innerHTML = `
-    <div class="card"><h3 style="color:var(--text);font-size:17px">Analyze a folder</h3>
-    <p class="sub" style="color:var(--muted)">Read-only. Symbolic links are never followed,
+    <div class="card"><h3 class="h17">Analyze a folder</h3>
+    <p class="sub">Read-only. Symbolic links are never followed,
     permission errors are counted, and the scan can be cancelled at any time.</p>
     ${jobToolbar('analyze')}</div>
     <div id="analyzeOut"></div>`;
@@ -326,18 +352,18 @@ function viewAnalyzer() {
       if (current !== 'analyzer') return;
       if (r.cancelledPick) { $('#analyzeStatus').textContent = 'Folder choice cancelled.'; return; }
       if (r.cancelled) {
-        $('#analyzeOut').innerHTML = `<div class="card" style="margin-top:16px">
-          <p style="margin:0">Scan cancelled. Nothing was changed.</p></div>`;
+        $('#analyzeOut').innerHTML = `<div class="card mt16">
+          <p class="m0">Scan cancelled. Nothing was changed.</p></div>`;
         return;
       }
       $('#analyzeOut').innerHTML = `<div id="analyzeResult">
         <div class="kv">
-          <div class="cell"><small>Folder</small><strong style="font-size:14px">${esc(r.root)}</strong></div>
+          <div class="cell"><small>Folder</small><strong class="fs14">${esc(r.root)}</strong></div>
           <div class="cell"><small>Total size</small><strong>${fmtBytes(r.totalBytes)}</strong></div>
           <div class="cell"><small>Files / folders</small><strong>${fmtNum(r.fileCount)} / ${fmtNum(r.dirCount)}</strong></div>
           <div class="cell"><small>Engine</small><strong>${esc(r.engine || '')}</strong></div>
         </div>
-        <p id="analyzeSummary" class="sub" style="color:var(--muted)">
+        <p id="analyzeSummary" class="sub">
           ${fmtBytes(r.totalBytes)} in ${fmtNum(r.fileCount)} files.
           ${r.errors ? fmtNum(r.errors) + ' unreadable item(s) were skipped and counted. ' : ''}
           ${r.symlinks ? fmtNum(r.symlinks) + ' symbolic link(s) were not followed. ' : ''}
@@ -347,10 +373,10 @@ function viewAnalyzer() {
           ${(r.topLevel || []).slice(0, 12).map(f => `
             <div class="bar-row"><div class="name">${esc(f.label)}</div>
             ${meter(r.totalBytes ? 100 * f.bytes / r.totalBytes : 0)}
-            <div style="text-align:right"><b>${fmtBytes(f.bytes)}</b></div></div>`).join('')}</div>
+            <div class="tar"><b>${fmtBytes(f.bytes)}</b></div></div>`).join('')}</div>
         <h2 class="section-title">Largest folders</h2>
         <div class="card">${(r.largestFolders || []).slice(0, 15).map(f => `
-          <div class="item"><label><span class="mono" style="word-break:break-all">${esc(f.path)}</span></label>
+          <div class="item"><label><span class="mono break-all">${esc(f.path)}</span></label>
           <span class="size">${fmtBytes(f.bytes)}</span>${revealBtn(f.path)}</div>`).join('')
           || '<div class="empty">No folders found.</div>'}</div>
         <h2 class="section-title">Largest files</h2>
@@ -362,13 +388,14 @@ function viewAnalyzer() {
         <h2 class="section-title">File types</h2>
         <div class="card">${(r.byCategory || []).map(c => `
           <div class="bar-row"><div class="name">${esc(c.label)}
-            <span class="sub" style="color:var(--muted)">· ${fmtNum(c.files)} files</span></div>
+            <span class="sub">· ${fmtNum(c.files)} files</span></div>
           ${meter(r.totalBytes ? 100 * c.bytes / r.totalBytes : 0)}
-          <div style="text-align:right"><b>${fmtBytes(c.bytes)}</b></div></div>`).join('')}
-          <p class="sub" style="color:var(--muted)">Top extensions:
+          <div class="tar"><b>${fmtBytes(c.bytes)}</b></div></div>`).join('')}
+          <p class="sub">Top extensions:
           ${(r.byExtension || []).slice(0, 10).map(x =>
             `${esc(x.label)} ${fmtBytes(x.bytes)}`).join(' · ')}</p></div>
       </div>`;
+      applyDynamicStyles($('#analyzeOut'));
       bindReveal($('#analyzeOut'));
       $('#analyzeStatus').textContent = 'Scan complete.';
     } catch (e) {
@@ -386,8 +413,8 @@ function viewAnalyzer() {
 
 function viewDuplicates() {
   $('#content').innerHTML = `
-    <div class="card"><h3 style="color:var(--text);font-size:17px">Find identical files</h3>
-    <p class="sub" style="color:var(--muted)">Files of equal size are hashed with SHA-256;
+    <div class="card"><h3 class="h17">Find identical files</h3>
+    <p class="sub">Files of equal size are hashed with SHA-256;
     only identical hashes are grouped. Nothing is deleted automatically. You may reveal a
     file, or move one specific copy to the trash after confirming that exact file.</p>
     ${jobToolbar('dupes', `<label>Minimum size <select id="dupesMin">
@@ -408,26 +435,27 @@ function viewDuplicates() {
       if (current !== 'duplicates') return;
       if (r.cancelledPick) { $('#dupesStatus').textContent = 'Folder choice cancelled.'; return; }
       if (r.cancelled) {
-        $('#dupesOut').innerHTML = `<div class="card" style="margin-top:16px">
-          <p style="margin:0">Scan cancelled. Nothing was changed.</p></div>`;
+        $('#dupesOut').innerHTML = `<div class="card mt16">
+          <p class="m0">Scan cancelled. Nothing was changed.</p></div>`;
         return;
       }
       $('#dupesOut').innerHTML = `<div id="dupesResult">
         <div class="kv">
-          <div class="cell"><small>Folder</small><strong style="font-size:14px">${esc(r.root)}</strong></div>
-          <div class="cell"><small>Duplicate groups</small><strong>${fmtNum((r.groups || []).length)}</strong></div>
+          <div class="cell"><small>Folder</small><strong class="fs14">${esc(r.root)}</strong></div>
+          <div class="cell"><small>Duplicate groups</small><strong>${fmtNum(r.totalGroups != null ? r.totalGroups : (r.groups || []).length)}</strong></div>
           <div class="cell"><small>Reclaimable (keeping one copy)</small><strong>${fmtBytes(r.reclaimable || 0)}</strong></div>
           <div class="cell"><small>Engine</small><strong>${esc(r.engine || '')}</strong></div>
         </div>
-        <p id="dupesSummary" class="sub" style="color:var(--muted)">
+        <p id="dupesSummary" class="sub">
           ${fmtNum(r.scanned)} files at or above the minimum size, ${fmtNum(r.hashed)} hashed
           (${fmtBytes(r.hashedBytes || 0)}).
           ${r.errors ? fmtNum(r.errors) + ' unreadable item(s) were skipped. ' : ''}
-          ${r.truncated ? 'A safety cap was reached, so results may be incomplete. ' : ''}</p>
+          ${r.truncated ? 'A safety cap was reached, so results may be incomplete. ' : ''}
+          ${r.groupsTruncated ? `Showing the first 200 of ${fmtNum(r.totalGroups)} duplicate groups; reclaimable total covers all groups. ` : ''}</p>
         <div class="card">${(r.groups || []).map(g => `
           <div class="dupe-group"><h4>${fmtNum(g.count)} identical copies · ${fmtBytes(g.size)} each ·
             reclaimable ${fmtBytes(g.reclaimable)}</h4>
-            <div class="sub mono" style="color:var(--muted);font-size:12px;word-break:break-all">SHA-256 ${esc(g.hash)}</div>
+            <div class="sub mono fs12 break-all">SHA-256 ${esc(g.hash)}</div>
             ${g.paths.map(p => `<div class="dupe-path"><span class="mono">${esc(p)}</span>
               ${revealBtn(p)}
               <button class="btn ghost small" data-trash-dupe="${esc(p)}">Move to trash…</button>
@@ -438,7 +466,7 @@ function viewDuplicates() {
       document.querySelectorAll('[data-trash-dupe]').forEach(b => b.onclick = async () => {
         const p = b.dataset.trashDupe;
         const ok = await confirmModal('Move this copy to trash?',
-          `<p>Move exactly this file to the trash?</p><div class="list mono" style="word-break:break-all">${esc(p)}</div>
+          `<p>Move exactly this file to the trash?</p><div class="list mono break-all">${esc(p)}</div>
            <p>It can be restored from the trash until the trash is emptied. Other copies are untouched.</p>`,
           'Move to trash', false);
         if (!ok) return;
@@ -476,7 +504,7 @@ function renderCleanup() {
   const d = cleanupData;
   $('#content').innerHTML = `
     <div class="toolbar">
-      <span class="sub" style="color:var(--muted)">Dry-run preview. Select items, review the
+      <span class="sub">Dry-run preview. Select items, review the
       exact list, then confirm. Only allowlisted cache and trash paths can be removed.</span>
       <span class="spacer"></span>
       <button class="btn ghost" id="emptyTrashBtn" ${d.trashCount ? '' : 'disabled'}>Empty trash…</button>
@@ -490,7 +518,7 @@ function renderCleanup() {
           data-clean-bytes="${i.bytes}" aria-label="Select ${esc(i.label)}">
         <label><b>${esc(i.label)}</b><span class="path">${esc(i.path)} · ${fmtNum(i.files)} file(s)</span></label>
         <span class="size">${fmtBytes(i.bytes)}</span></div>`).join('')
-        : '<div class="empty" style="padding:20px">Nothing here.</div>'}
+        : '<div class="empty pad20">Nothing here.</div>'}
     </div>`).join('')}`;
   const runPlan = async items => {
     if (!items.length) { toast('Select at least one item first.'); return; }
@@ -502,7 +530,7 @@ function renderCleanup() {
        <b>${fmtBytes(plan.bytes)}</b>? This cannot be undone. The plan expires in five minutes.</p>
        <div class="list">${plan.items.map(i =>
          `<div>${esc(i.label)} — ${fmtBytes(i.bytes)}<br>
-          <span style="color:var(--muted)">${esc(i.path)}</span></div>`).join('')}</div>`,
+          <span class="muted">${esc(i.path)}</span></div>`).join('')}</div>`,
       'Remove these items', true);
     if (!ok) { toast('Cleanup cancelled. Nothing was removed.'); return; }
     try {
@@ -528,14 +556,14 @@ function renderCleanup() {
 
 function viewBenchmark() {
   $('#content').innerHTML = `
-    <div class="card"><h3 style="color:var(--text);font-size:17px">Sequential disk benchmark</h3>
-    <p class="sub" style="color:var(--muted)">Writes and reads back a temporary file in your
+    <div class="card"><h3 class="h17">Sequential disk benchmark</h3>
+    <p class="sub">Writes and reads back a temporary file in your
     home folder, then deletes it — including on cancel. Read speed includes the operating
     system page cache, so both numbers are indicative, not laboratory measurements.</p>
     <div class="toolbar">
       <button class="btn" id="benchBtn">Run benchmark</button>
       <button class="btn danger" id="benchCancel" hidden>Cancel</button>
-      <span class="spacer"></span><span class="sub" style="color:var(--muted)" id="benchStatus"></span>
+      <span class="spacer"></span><span class="sub" id="benchStatus"></span>
     </div>
     <div class="progress-wrap" id="benchProgress" hidden>
       <div class="progress-track"><i id="benchBar"></i></div>
@@ -561,12 +589,12 @@ function viewBenchmark() {
       const r = await api.benchmark();
       if (current !== 'benchmark') return;
       $('#benchOut').innerHTML = r.cancelled
-        ? `<p id="benchResult" style="margin-top:14px">Benchmark cancelled. The temporary file was deleted.</p>`
+        ? `<p id="benchResult" class="mt14">Benchmark cancelled. The temporary file was deleted.</p>`
         : `<div id="benchResult" class="kv">
             <div class="cell"><small>Test file</small><strong>${fmtBytes(r.bytes)}</strong></div>
             <div class="cell"><small>Sequential write</small><strong>${r.writeMBs.toLocaleString('en-US')} MB/s</strong></div>
             <div class="cell"><small>Sequential read (cached)</small><strong>${r.readMBs.toLocaleString('en-US')} MB/s</strong></div>
-          </div><p class="sub" style="color:var(--muted)">${esc(r.note)}</p>`;
+          </div><p class="sub">${esc(r.note)}</p>`;
       $('#benchStatus').textContent = r.cancelled ? 'Cancelled.' : 'Complete.';
     } catch (e) {
       toast(cleanErr(e));
@@ -587,7 +615,7 @@ function viewGuide() {
 }
 function viewSupport() {
   $('#content').innerHTML = `<div class="card guide">
-    <h3 style="margin-top:0">DiskForge by A.R.J</h3>
+    <h3 class="mt0">DiskForge by A.R.J</h3>
     <p>DiskForge is free to use. A paid Pro path and a sponsor path are prepared in the
     architecture — feature entitlements, license-key activation, sponsor links, and a crypto
     payment gateway — but none of them is active yet. No checkout, wallet address, or license
@@ -628,3 +656,85 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { $('#drawer').classList.remove('open'); $('#scrim').hidden = true; }
 });
 show('overview', false);
+
+/* ---------- Back law (2026-12-17) ----------
+   Internal Back/navigation is immediate unless unsaved changes or a running
+   operation would be lost; then a clear Keep/Discard (or Stay/Cancel)
+   choice is shown. The renderer also reports dirty/running state to the
+   main process, which asks Stay / Exit before the window closes. */
+function backLawConfirm({ title, body, keepLabel = 'Keep editing', discardLabel = 'Discard' }) {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.setAttribute('role', 'alertdialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', title);
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;' +
+      'align-items:center;justify-content:center;padding:18px;box-sizing:border-box;' +
+      'background:rgba(0,0,0,.72)';
+    const card = document.createElement('div');
+    card.style.cssText = 'box-sizing:border-box;width:min(440px,92vw);max-height:88vh;overflow:auto;' +
+      'background:linear-gradient(160deg,#1c1a17,#0a0a0c 55%);color:#f5efe2;' +
+      'border:1px solid #e8b33c;border-radius:16px;padding:22px;' +
+      'box-shadow:0 18px 50px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.14);' +
+      'font:15px/1.5 system-ui,sans-serif';
+    const h = document.createElement('h2');
+    h.textContent = title;
+    h.style.cssText = 'margin:0 0 10px;font-size:19px;color:#ffd977;overflow-wrap:anywhere';
+    const p = document.createElement('p');
+    p.textContent = body;
+    p.style.cssText = 'margin:0 0 18px;color:#e8e0cd;overflow-wrap:anywhere';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap';
+    const keep = document.createElement('button');
+    keep.type = 'button'; keep.textContent = keepLabel;
+    keep.style.cssText = 'min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;' +
+      'background:transparent;color:#ffd977;border:1px solid #e8b33c;font:inherit;font-weight:600';
+    const discard = document.createElement('button');
+    discard.type = 'button'; discard.textContent = discardLabel;
+    discard.style.cssText = 'min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;' +
+      'background:linear-gradient(160deg,#ff4d55,#b3001b);color:#fff;border:1px solid #ff8a90;' +
+      'font:inherit;font-weight:700;box-shadow:inset 0 1px 0 rgba(255,255,255,.35)';
+    const done = value => {
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      resolve(value);
+    };
+    const onKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    keep.addEventListener('click', () => done(false));
+    discard.addEventListener('click', () => done(true));
+    overlay.addEventListener('click', e => { if (e.target === overlay) done(false); });
+    row.append(keep, discard);
+    card.append(h, p, row);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    keep.focus();
+  });
+}
+let __backLawLastState = '';
+function backLawReport(bridge, dirty, running, detail) {
+  const state = { dirty: !!dirty, running: !!running, detail: detail || '' };
+  const key = JSON.stringify(state);
+  if (key === __backLawLastState) return;
+  __backLawLastState = key;
+  try {
+    if (bridge && typeof bridge.reportExitState === 'function') bridge.reportExitState(state);
+  } catch { /* main process also tracks running work itself */ }
+}
+function backLawWatch(bridge, check) {
+  const tick = () => {
+    try {
+      const r = check() || {};
+      backLawReport(bridge, r.dirty, r.running, r.detail);
+    } catch { /* a transient DOM state must never break the app */ }
+  };
+  tick();
+  setInterval(tick, 600);
+}
+
+backLawWatch(window.diskForge, () => ({
+  running: !!jobRunning,
+  detail: jobRunning ? 'A disk job is running.' : '',
+}));

@@ -282,3 +282,52 @@ test('static security and product rules', () => {
     assert.ok(!visible.includes(banned), 'no competitor name: ' + banned);
   }
 });
+
+/* ---- GameBoost-pattern audit regressions (2026-12-17) ---- */
+test('CSP: meters/treemap via data attributes + CSSOM, no inline styles', () => {
+  for (const f of ['app.js', 'index.html', 'guide.js']) {
+    assert.ok(!read(f).includes('style="'), f + ' must not emit inline style attributes');
+  }
+  assert.match(read('index.html'), /style-src 'self'/);
+  assert.ok(!read('index.html').includes('unsafe-inline'));
+  const app = read('app.js');
+  assert.match(app, /data-pct=/);
+  assert.match(app, /data-x=/);
+  assert.match(app, /applyDynamicStyles/);
+  assert.match(app, /fill\.style\.width/);
+  assert.match(app, /c\.style\.left/);
+  const css = read('style.css');
+  for (const cls of ['.hero-text', '.h17', '.mt16', '.break-all']) {
+    assert.ok(css.includes(cls), 'utility class ' + cls);
+  }
+});
+test('spawn: detached process groups, group kill, exit-grace settle', () => {
+  const main = read('main.js');
+  assert.ok((main.match(/detached: true/g) || []).length >= 2);
+  assert.match(main, /killChildTree\(child, 'SIGKILL'\)/);
+  assert.match(main, /watchChildExit\(child/);
+  assert.ok(!main.includes('.unref('));
+});
+test('path guard: .., pseudo-filesystems, symlinked intermediate dir refused', async () => {
+  assert.equal(core.isSafeCleanTarget(HOME, HOME + '/.cache/../../etc/passwd'), false);
+  assert.equal(core.isSafeCleanTarget(HOME, '/proc/self/mem'), false);
+  assert.equal(core.isSafeScanRoot('/proc/self'), false);
+  assert.equal(core.isSafeScanRoot(HOME + '/../../proc'), false);
+  assert.equal(core.isSafeScanRoot('/sys/kernel'), false);
+  assert.equal(core.isSafeScanRoot('/dev/sda'), false);
+  const fsp = fs.promises;
+  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'df-path-'));
+  try {
+    const home = path.join(tmp, 'home'), outside = path.join(tmp, 'outside');
+    await fsp.mkdir(home); await fsp.mkdir(outside);
+    await fsp.writeFile(path.join(outside, 'evil.txt'), 'x');
+    await fsp.symlink(outside, path.join(home, '.cache'));
+    const lexical = path.join(home, '.cache', 'evil.txt');
+    assert.equal(core.isSafeCleanTarget(home, lexical), true); // lexical check alone is fooled
+    const real = await fsp.realpath(lexical);
+    const realHome = await fsp.realpath(home);
+    assert.equal(core.isSafeCleanTarget(realHome, real), false); // realpath recheck refuses
+    assert.match(read('main.js'), /isSafeCleanTarget\(realHome, realTarget\)/);
+    assert.match(read('main.js'), /isSafeScanRoot\(root\)/);
+  } finally { await fsp.rm(tmp, { recursive: true, force: true }); }
+});

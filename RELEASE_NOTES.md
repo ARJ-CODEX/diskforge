@@ -1,3 +1,30 @@
+# DiskForge 1.0.1
+
+Back-law release by A.R.J. Native Linux desktop application: AppImage and
+.deb (x64), unsigned; verify downloads against SHA256SUMS.
+
+- Closing the window now asks Stay / Exit first, with stronger wording when
+  unsaved changes or a running operation would be lost.
+- Internal Back/navigation is immediate unless unsaved data or a running
+  operation is at stake, then it asks with clear Keep/Discard options.
+- A confirmed exit runs cleanup and waits for helper processes to end, so
+  no zombie or orphaned processes remain. Saved data and settings are
+  preserved.
+
+- Scanner and tool processes run in their own process group and are
+  killed as a group on timeout, cancel, and exit; no grandchild can
+  hang a scan or be left orphaned.
+- Fixed usage meters and the treemap, which rendered wrong because the
+  content security policy blocked their inline styles; dynamic sizes
+  are now applied through CSSOM without weakening the policy.
+- Cleanup and scan targets are re-checked by real path, so a symlinked
+  intermediate folder cannot redirect deletion or scanning into system
+  locations.
+
+- Permanent-test audit: jobs claim synchronously before any await, cleanup/mount/duplicate actions share the claim, and SMART/duplicate caps report truncation with reclaimable space computed over all groups.
+
+---
+
 # DiskForge 1.0.0 — Release Notes
 
 Owner: A.R.J  

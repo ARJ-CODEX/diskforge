@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.1
+
+- Back law: closing the DiskForge window now asks Stay / Exit first, with
+  stronger wording when unsaved changes or a running operation would be
+  lost. Internal Back/navigation stays immediate unless unsaved data or a
+  running operation is at stake, then it asks with clear options.
+- Confirmed exit runs cleanup and waits for helper processes to end, so
+  no zombie or orphaned processes remain. Saved data/config preserved.
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
+- Permanent-test audit: jobs claim synchronously before any await, cleanup/mount/duplicate actions share the claim, and SMART/duplicate caps report truncation with reclaimable space computed over all groups.
+
 ## 1.0.0
 
 - Initial release by A.R.J.
