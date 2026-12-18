@@ -62,6 +62,10 @@ A verified bug reporter may opt in to be credited by chosen display name and
 GitHub profile as a development contributor. A.R.J remains the owner. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
+## Version 1.0.2 — scrollability fix
+
+The navigation drawer now scrolls vertically, so every menu item stays reachable in short windows and at larger font sizes.
+
 ## Version 1.0.1 — closing and unsaved changes
 
 Closing the DiskForge window always asks **Stay** or **Exit** first, so the
@@ -73,7 +77,7 @@ After you confirm Exit, DiskForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download DiskForge 1.0.1 (AppImage or .deb, Linux x86_64, unsigned) from
+Download DiskForge 1.0.2 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/diskforge/releases — verify your download
 against the published `SHA256SUMS` before installing.
