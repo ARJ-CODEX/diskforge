@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3 — 2026-12-26
+
+- Tool and scanner output is decoded with a streaming UTF-8 decoder, so multi-byte characters in mount points, labels, model names, and file paths are never corrupted when split across pipe chunks; a final unterminated scanner record is parsed instead of dropped.
+- Cleanup, duplicate-trash, and mount/unmount actions re-validate identity (device/inode and real path) at execute time, refuse symlinks and mounted filesystems, and report partial data instead of looking complete.
+- Output caps are counted in bytes, and truncated or partial results are disclosed in the interface and exports.
+
 ## 1.0.2 — 2026-12-18
 
 - Scrollability fix (2026-12-18 scroll audit): the navigation drawer now scrolls vertically, so every menu item stays reachable in short windows and at larger font sizes.

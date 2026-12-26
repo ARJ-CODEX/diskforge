@@ -114,3 +114,34 @@ Owner: A.R.J. Recorded 2026-12-16 during the first build.
   and reclaimable was computed from the capped list, underreporting.
   Now `totalGroups`/`groupsTruncated` and reclaimable covers all
   groups (regression test with 205 real duplicate groups).
+
+## Self bug-hunt before reviewer (2026-12-25)
+
+- **Depth cap was silent:** folders deeper than 40 levels were omitted with
+  `truncated:false` in both engines. Now flagged truncated in Node and Rust.
+- **Hard links double-counted:** analyze/dirSize counted each link at full
+  size and the duplicate finder reported hard links as reclaimable copies.
+  Both engines now dedupe by device+inode.
+- **Path is not identity:** cleanup plans trusted renderer byte counts and
+  duplicate-trash trusted the path alone. Plans now recompute sizes from
+  disk, dedupe ancestors/descendants, and pin device+inode; duplicate-trash
+  re-verifies size+SHA-256 and a surviving sibling copy.
+- **Stale device list:** mount/SMART acted on the last `lsblk` result;
+  device paths are reused, so both refresh first. A removable-flagged
+  device mounted at a system location (e.g. `/var`) is never eligible.
+- **Symlinked cleanup roots:** `~/.cache` replaced by a link listed and
+  sized outside items in the preview. Preview roots must resolve inside
+  the real allowlist; `dirSize`/Rust `sizes` refuse a symlinked root.
+- **Rust/Node divergence:** Rust dupes omitted `totalGroups`/
+  `groupsTruncated`, so the 200-group cap was silent on the primary engine.
+- **Renderer races:** async view results could land on a later visit to the
+  same view or hijack navigation after cleanup/mount; a second confirm
+  modal orphaned the first promise; refresh mid-job wiped Cancel. Fixed
+  with a view generation token, single-instance modal, and job-aware
+  toolbar/refresh. Cleanup selections, folder choices, and the
+  reduce-motion setting now survive navigation/restart.
+- **Benchmark:** partial `FileHandle.write` results were ignored and the
+  handle leaked on cancel/error; stale temp files are swept at startup.
+- Repo hygiene: `package-lock.json` and CI (`npm ci` + test) added,
+  `.gitignore` covers `release/` and build scratch, Cargo version aligned
+  to the app version.

@@ -4,7 +4,8 @@
 //   dupes   <root> <minSize> <maxFiles>
 //   sizes   <path>...            -> one {"path","bytes","files"} line per path
 // Symlinks are never followed. Unreadable entries are counted, never fatal.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -59,7 +60,9 @@ struct FileRec { path: PathBuf, bytes: u64, mtime_ms: i64 }
 
 fn walk(root: &Path, max_files: u64, progress: bool) -> WalkResult {
     let mut r = WalkResult::default();
+    let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
     let mut stack: Vec<(PathBuf, u32)> = vec![(root.to_path_buf(), 0)];
+    let mut entries_seen: u64 = 0;
     while let Some((dir, depth)) = stack.pop() {
         let entries = match fs::read_dir(&dir) {
             Ok(e) => e,
@@ -67,16 +70,28 @@ fn walk(root: &Path, max_files: u64, progress: bool) -> WalkResult {
         };
         r.dirs += 1;
         for entry in entries {
+            // Dirs/symlinks/hardlinks must not bypass the file cap.
+            entries_seen += 1;
+            if entries_seen > 1_000_000 { r.truncated = true; stack.clear(); break; }
             let entry = match entry { Ok(e) => e, Err(_) => { r.errors += 1; continue; } };
             let ft = match entry.file_type() { Ok(f) => f, Err(_) => { r.errors += 1; continue; } };
             if ft.is_symlink() { r.symlinks += 1; continue; }
             let p = entry.path();
+            if ft.is_dir() && (p == Path::new("/proc") || p == Path::new("/sys")
+                || p == Path::new("/dev")) { continue; }
             if ft.is_dir() {
                 if depth < 40 { stack.push((p, depth + 1)); }
+                else { r.truncated = true; } // deeper files not counted: say so
                 continue;
             }
             if !ft.is_file() { continue; }
             let meta = match entry.metadata() { Ok(m) => m, Err(_) => { r.errors += 1; continue; } };
+            // A hard link is the same file under another name: counting it
+            // again overstates used and duplicate-reclaimable space.
+            if meta.nlink() > 1 && !seen_inodes.insert((meta.dev(), meta.ino())) {
+                r.hardlinks += 1;
+                continue;
+            }
             if r.files.len() as u64 >= max_files { r.truncated = true; stack.clear(); break; }
             let mtime_ms = meta.modified().ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -94,7 +109,7 @@ fn walk(root: &Path, max_files: u64, progress: bool) -> WalkResult {
 #[derive(Default)]
 struct WalkResult {
     files: Vec<FileRec>, total_bytes: u64, dirs: u64, errors: u64,
-    symlinks: u64, truncated: bool,
+    symlinks: u64, hardlinks: u64, truncated: bool,
 }
 
 fn file_json(f: &FileRec) -> String {
@@ -119,7 +134,9 @@ fn analyze(root: &Path, max_files: u64) -> String {
         let name = f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let c = cats.entry(category(&name)).or_default();
         c.0 += f.bytes; c.1 += 1;
-        let x = exts.entry(extension(&name)).or_default();
+        let mut ext = extension(&name);
+        if !exts.contains_key(&ext) && exts.len() >= 5000 { ext = "(other)".to_string(); }
+        let x = exts.entry(ext).or_default();
         x.0 += f.bytes; x.1 += 1;
         let mut anc = f.path.parent().map(|p| p.to_path_buf());
         while let Some(a) = anc {
@@ -146,11 +163,11 @@ fn analyze(root: &Path, max_files: u64) -> String {
         .map(|(p, b)| folder_json(p, *b)).collect();
     format!(
         "{{\"type\":\"result\",\"root\":\"{}\",\"totalBytes\":{},\"fileCount\":{},\"dirCount\":{},\
-         \"errors\":{},\"symlinks\":{},\"truncated\":{},\"largestFiles\":[{}],\"oldLargeFiles\":[{}],\
+         \"errors\":{},\"symlinks\":{},\"hardlinks\":{},\"truncated\":{},\"largestFiles\":[{}],\"oldLargeFiles\":[{}],\
          \"largestFolders\":[{}],\"topLevel\":[{}],\"byCategory\":[{}],\"byExtension\":[{}],\
          \"engine\":\"Rust scanner\"}}",
         esc(&root.to_string_lossy()), r.total_bytes, r.files.len(), r.dirs,
-        r.errors, r.symlinks, r.truncated,
+        r.errors, r.symlinks, r.hardlinks, r.truncated,
         largest.join(","), old.join(","), largest_folders.join(","), top_level.join(","),
         cat_rows.iter().map(|(k, b, f)| format!(
             "{{\"label\":\"{}\",\"bytes\":{},\"files\":{}}}", k, b, f)).collect::<Vec<_>>().join(","),
@@ -231,17 +248,30 @@ impl Sha256 {
         self.h.iter().map(|v| format!("{:08x}", v)).collect()
     }
 }
-fn hash_file(p: &Path) -> Option<String> {
+fn hash_file(p: &Path, expected_size: u64) -> Option<String> {
+    // Refuse symlinks and pin identity/size/mtime across the hash, like the
+    // Node engine: a swapped same-size file must not group under old data.
+    let before = fs::symlink_metadata(p).ok()?;
+    if before.file_type().is_symlink() || !before.is_file()
+        || before.len() != expected_size { return None; }
     let mut file = fs::File::open(p).ok()?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65536];
+    let mut read_total: u64 = 0;
     loop {
         match file.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => hasher.update(&buf[..n]),
+            Ok(n) => { read_total += n as u64; hasher.update(&buf[..n]); }
             Err(_) => return None,
         }
     }
+    // A file that changed size since the walk must not be grouped under
+    // its old size with a hash of new content.
+    if read_total != expected_size { return None; }
+    let after = fs::symlink_metadata(p).ok()?;
+    if after.dev() != before.dev() || after.ino() != before.ino()
+        || after.len() != before.len()
+        || after.modified().ok() != before.modified().ok() { return None; }
     Some(hasher.finish())
 }
 
@@ -267,7 +297,7 @@ fn dupes(root: &Path, min_size: u64, max_files: u64) -> String {
     let mut truncated = r.truncated;
     for (i, (size, p)) in candidates.iter().enumerate() {
         if hashed_bytes + size > max_hash_bytes { truncated = true; continue; }
-        match hash_file(p) {
+        match hash_file(p, *size) {
             Some(hash) => {
                 hashed += 1;
                 hashed_bytes += size;
@@ -288,29 +318,39 @@ fn dupes(root: &Path, min_size: u64, max_files: u64) -> String {
         .collect();
     rows.sort_by(|a, b| (b.0 * (b.2.len() as u64 - 1)).cmp(&(a.0 * (a.2.len() as u64 - 1))));
     let reclaimable: u64 = rows.iter().map(|(s, _, p)| s * (p.len() as u64 - 1)).sum();
+    let total_groups = rows.len();
     let group_json: Vec<String> = rows.iter().take(200).map(|(size, hash, paths)| format!(
-        "{{\"size\":{},\"hash\":\"{}\",\"count\":{},\"reclaimable\":{},\"paths\":[{}]}}",
-        size, hash, paths.len(), size * (paths.len() as u64 - 1),
-        paths.iter().map(|p| format!("\"{}\"", esc(p))).collect::<Vec<_>>().join(",")
+        "{{\"size\":{},\"hash\":\"{}\",\"count\":{},\"reclaimable\":{},\"pathsTruncated\":{},\"paths\":[{}]}}",
+        size, hash, paths.len(), size * (paths.len() as u64 - 1), paths.len() > 100,
+        paths.iter().take(100).map(|p| format!("\"{}\"", esc(p))).collect::<Vec<_>>().join(",")
     )).collect();
     format!(
         "{{\"type\":\"result\",\"root\":\"{}\",\"minSize\":{},\"scanned\":{},\"candidates\":{},\
-         \"hashed\":{},\"hashedBytes\":{},\"errors\":{},\"truncated\":{},\"reclaimable\":{},\
+         \"hashed\":{},\"hashedBytes\":{},\"errors\":{},\"truncated\":{},\"reclaimable\":{},\"totalGroups\":{},\"groupsTruncated\":{},\
          \"groups\":[{}],\"engine\":\"Rust scanner\"}}",
         esc(&root.to_string_lossy()), min_size, scanned, candidates.len(), hashed,
-        hashed_bytes, errors, truncated, reclaimable, group_json.join(","))
+        hashed_bytes, errors, truncated, reclaimable, total_groups,
+        total_groups > 200, group_json.join(","))
 }
 
 fn sizes(paths: &[String]) {
     for p in paths {
         let path = Path::new(p);
-        let (bytes, files) = if path.is_file() && !path.is_symlink() {
-            (fs::metadata(path).map(|m| m.len()).unwrap_or(0), 1)
+        // Never follow a symlinked root (see Node dirSize).
+        let (bytes, files, errors) = if path.is_symlink() {
+            (0, 0, 1)
+        } else if path.is_file() {
+            match fs::metadata(path) {
+                Ok(m) => (m.len(), 1, 0),
+                Err(_) => (0, 0, 1),
+            }
         } else {
             let r = walk(path, 500_000, false);
-            (r.total_bytes, r.files.len() as u64)
+            (r.total_bytes, r.files.len() as u64,
+             r.errors + if r.truncated { 1 } else { 0 })
         };
-        println!("{{\"path\":\"{}\",\"bytes\":{},\"files\":{}}}", esc(p), bytes, files);
+        println!("{{\"path\":\"{}\",\"bytes\":{},\"files\":{},\"errors\":{}}}",
+            esc(p), bytes, files, errors);
     }
 }
 

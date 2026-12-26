@@ -1,6 +1,6 @@
 # DiskForge User Guide
 
-Version 1.0.2. Download: https://github.com/ARJ-CODEX/diskforge/releases
+Version 1.0.3. Download: https://github.com/ARJ-CODEX/diskforge/releases
 
 Owner: A.R.J  
 Official GitHub: https://github.com/ARJ-CODEX
@@ -59,7 +59,8 @@ Safety and honesty rules:
 
 - Symbolic links are never followed, so link loops cannot trap the scan.
 - Unreadable items are skipped, counted, and reported.
-- Scans are bounded (file cap) and cancellable; a truncated scan says so.
+- Scans are bounded (file cap and folder-depth cap) and cancellable; a truncated scan says so.
+- Hard links are the same file under another name and are counted once.
 - The analyzer is read-only. Use Reveal to open an item in your file manager.
 
 A bundled Rust scanner performs the walk; a Node implementation with identical
@@ -75,7 +76,8 @@ shows the hash, copy count, and reclaimable space if one copy is kept.
 Nothing is ever deleted automatically. For each copy you may Reveal it, or
 move that one specific file to the trash after confirming the exact path. It
 can be restored from the trash until the trash is emptied. Only files from the
-latest duplicate scan can be moved this way. Scans are bounded and
+latest duplicate scan can be moved this way, and the file's size and hash
+are re-verified (with another identical copy still present) before it moves. Scans are bounded and
 cancellable, and unreadable files are counted.
 
 ## Cleanup and trash
@@ -93,7 +95,9 @@ removed.
   confirmation dialog lists the exact items and total size. Cancelling —
   at selection or at confirmation — removes nothing.
 - "Empty trash…" runs the same preview, exact-item confirmation, and expiring
-  plan over every trash item. Emptying is permanent.
+  plan over the trash items (in batches when there are very many; repeat
+  until empty). Emptying is permanent. Very large categories list the
+  largest items first; clean some and refresh to see more.
 
 ## Benchmark
 

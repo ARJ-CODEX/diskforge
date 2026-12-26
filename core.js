@@ -1,6 +1,18 @@
 'use strict';
 // DiskForge pure logic by A.R.J. No I/O here: parsers, validators, layout math.
 const path = require('path');
+const { StringDecoder } = require('string_decoder');
+
+// Decode a byte stream chunk by chunk without corrupting multi-byte UTF-8
+// characters split across chunk boundaries. Decoding each chunk on its own
+// (String(chunk)) turns a split character into U+FFFD replacement chars,
+// which silently corrupts mount points, labels, model names, and file
+// paths in tool output. push() returns only complete characters; end()
+// flushes any trailing partial sequence as U+FFFD instead of throwing.
+function createUtf8Decoder() {
+  const dec = new StringDecoder('utf8');
+  return { push: chunk => dec.write(chunk), end: () => dec.end() };
+}
 
 function formatBytes(n) {
   if (!Number.isFinite(n) || n < 0) return '0 B';
@@ -28,6 +40,7 @@ function parseDf(text) {
     const total = Number(p[2]), used = Number(p[3]), avail = Number(p[4]);
     const mount = p.slice(6).join(' ');
     if (!Number.isFinite(total) || total <= 0 || !mount.startsWith('/')) continue;
+    if (!Number.isFinite(used) || used < 0 || !Number.isFinite(avail) || avail < 0) continue;
     if (PSEUDO_FS.has(fstype)) continue;
     if (/^\/(snap|proc|sys|dev|run\/snapd|var\/lib\/snapd)(\/|$)/.test(mount)) continue;
     if (mount.startsWith('/run/') && mount !== '/run/media') continue;
@@ -39,7 +52,8 @@ function parseDf(text) {
     const k = r.mount + '\0' + r.filesystem;
     if (seen.has(k)) return false;
     seen.add(k); return true;
-  }).sort((a, b) => (a.mount === '/' ? -1 : b.mount === '/' ? 1 : b.total - a.total));
+  }).sort((a, b) => (a.mount === '/' ? -1 : b.mount === '/' ? 1 : b.total - a.total))
+    .slice(0, 512);
 }
 // df -Pi : Filesystem Inodes IUsed IFree IUse% Mounted on
 function parseDfInodes(text) {
@@ -50,6 +64,7 @@ function parseDfInodes(text) {
     const mount = p.slice(5).join(' ');
     const total = Number(p[1]), used = Number(p[2]), free = Number(p[3]);
     if (!mount.startsWith('/')) continue;
+    if (![total, used, free].every(v => Number.isFinite(v) && v >= 0)) continue;
     map[mount] = { inodesTotal: total || 0, inodesUsed: used || 0, inodesFree: free || 0,
       inodePercent: total ? percent(used, total) : null };
   }
@@ -63,8 +78,11 @@ function mergeInodes(filesystems, inodeMap) {
 // lsblk -J -b ... : flatten tree, keep only well-formed rows.
 const DEVICE_RE = /^\/dev\/[A-Za-z0-9._/-]+$/;
 function validateDevicePath(p) {
-  return typeof p === 'string' && p.length <= 128 && DEVICE_RE.test(p) &&
-    !p.includes('..') && !p.endsWith('/');
+  if (typeof p !== 'string' || p.length > 128 || !DEVICE_RE.test(p)) return false;
+  if (p.endsWith('/')) return false;
+  // Reject empty, '.' and '..' segments: /dev//sda and /dev/./sda are not
+  // device names lsblk reports, and must not alias a real device path.
+  return p.split('/').slice(2).every(seg => seg && seg !== '.' && seg !== '..');
 }
 function flattenLsblk(jsonText) {
   let data;
@@ -74,6 +92,7 @@ function flattenLsblk(jsonText) {
   const walk = (nodes, depth, parent) => {
     if (!Array.isArray(nodes) || depth > 6 || out.length > 512) return;
     for (const n of nodes) {
+      if (out.length >= 512) return; // cap inside loop: one huge array must not bypass it
       if (!n || typeof n !== 'object') continue;
       const size = Number(n.size);
       out.push({
@@ -99,10 +118,14 @@ function flattenLsblk(jsonText) {
 function isRemovableMedia(dev) {
   if (!dev || !validateDevicePath(dev.path)) return false;
   if (!['part', 'disk'].includes(dev.type)) return false;
-  if (dev.mountpoint === '/' || dev.mountpoint === '/home' || dev.mountpoint === '/boot' ||
-      dev.mountpoint === '/boot/efi') return false;
-  return dev.removable || dev.hotplug ||
-    /^\/(media|run\/media|mnt)(\/|$)/.test(dev.mountpoint || '');
+  // A mounted device is eligible only under a user-media mount root.
+  // A removable-flagged device mounted at /var, /home/<user>/data or any
+  // other system location is in use by the system and must never be
+  // unmounted from here, whatever its removable/hotplug flags say.
+  if (dev.mountpoint) {
+    return /^\/(media|run\/media|mnt)(\/|$)/.test(dev.mountpoint);
+  }
+  return dev.removable || dev.hotplug;
 }
 
 // smartctl -j -H -A : extract only fields that are actually present.
@@ -240,12 +263,39 @@ function duplicateGroups(files, minSize = 1) {
   }
   return [...byKey.values()]
     .filter(g => g.paths.length > 1)
-    .map(g => ({ ...g, paths: [...new Set(g.paths)].sort(),
-      count: new Set(g.paths).size, reclaimable: g.size * (new Set(g.paths).size - 1) }))
+    .map(g => {
+      const all = [...new Set(g.paths)].sort();
+      // Cap the path list carried to the renderer (one group can hold
+      // 100k identical files); count and reclaimable cover every copy.
+      return { ...g, paths: all.slice(0, 100), pathsTruncated: all.length > 100,
+        count: all.length, reclaimable: g.size * (all.length - 1) };
+    })
     .filter(g => g.count > 1)
     .sort((a, b) => b.reclaimable - a.reclaimable);
 }
 
+// Cleanup plan items: drop exact duplicates and any item already covered
+// by a selected ancestor (removing the ancestor removes it too, so keeping
+// both double-counts freed bytes and makes the second removal fail).
+// Byte counts are sanitized here and recomputed from disk by the caller;
+// a renderer-supplied number is never trusted.
+function dedupeCleanItems(items) {
+  const seen = new Set();
+  const clean = [];
+  for (const i of items || []) {
+    if (!i || typeof i.path !== 'string' || i.path.length > 4096) continue;
+    // Normalize spelling variants (/a/, /a//b, /a/./b) or the same item
+    // survives dedupe twice and ancestor coverage is bypassed.
+    const normalized = path.resolve(i.path);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    clean.push({ label: String(i.label || '').slice(0, 200), path: normalized,
+      bytes: Number.isFinite(i.bytes) && i.bytes > 0 ? Math.floor(i.bytes) : 0 });
+  }
+  clean.sort((a, b) => a.path.length - b.path.length);
+  return clean.filter((item, idx) =>
+    !clean.slice(0, idx).some(parent => item.path.startsWith(parent.path + path.sep)));
+}
 function benchmarkStats(bytes, writeMs, readMs) {
   const mb = bytes / (1024 * 1024);
   const rate = ms => ms > 0 ? Math.round(10 * mb / (ms / 1000)) / 10 : 0;
@@ -263,4 +313,5 @@ function sortBySizeDesc(rows) { return [...rows].sort((a, b) => (b.bytes || 0) -
 module.exports = { formatBytes, clamp, percent, parseDf, parseDfInodes, mergeInodes,
   validateDevicePath, flattenLsblk, isRemovableMedia, parseSmart,
   categoryForName, extensionOf, cleanRoots, isSafeCleanTarget, isSafeScanRoot,
-  treemapLayout, duplicateGroups, benchmarkStats, usageBand, sortBySizeDesc };
+  treemapLayout, duplicateGroups, dedupeCleanItems, benchmarkStats, usageBand, sortBySizeDesc,
+  createUtf8Decoder };

@@ -30,6 +30,10 @@ let current = 'overview';
 let historyStack = [];
 let cleanupData = null;
 let jobRunning = false;
+let jobKind = '';
+let viewGen = 0; // bumped on every navigation; stale async results check it
+const cleanupChecked = new Set(); // selections survive navigation/refresh
+const jobSelections = { analyzeMode: 'home', dupesMode: 'home', dupesMin: '1024' };
 
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
@@ -40,17 +44,37 @@ function loading(label) {
     `<div class="loading"><div class="spinner"></div><span>${esc(label)}</span></div>`;
 }
 function confirmModal(title, bodyHtml, confirmLabel, danger) {
+  const root = $('#modalRoot');
+  // A second modal replacing the first would leave the first promise
+  // unresolved forever (and its Escape handler armed against the new one).
+  if (root.firstChild) return Promise.resolve(false);
   return new Promise(resolve => {
-    const root = $('#modalRoot');
+    const previouslyFocused = document.activeElement;
     root.innerHTML = `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <h2>${esc(title)}</h2><div>${bodyHtml}</div>
       <div class="actions"><button class="btn ghost" id="mCancel">Cancel</button>
       <button class="btn ${danger ? 'danger' : ''}" id="mOk">${esc(confirmLabel)}</button></div></div></div>`;
-    const done = v => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); resolve(v); };
-    const onKey = e => { if (e.key === 'Escape') done(false); };
+    const done = v => {
+      root.innerHTML = '';
+      document.removeEventListener('keydown', onKey);
+      if (previouslyFocused && previouslyFocused.focus) previouslyFocused.focus();
+      resolve(v);
+    };
+    const onKey = e => {
+      if (e.key === 'Escape') done(false);
+      if (e.key === 'Tab') { // keep focus inside the modal
+        const btns = [$('#mCancel'), $('#mOk')];
+        const idx = btns.indexOf(document.activeElement);
+        e.preventDefault();
+        btns[(idx + (e.shiftKey ? btns.length - 1 : 1)) % btns.length].focus();
+      }
+    };
     document.addEventListener('keydown', onKey);
     $('#mCancel').onclick = () => done(false);
     $('#mOk').onclick = () => done(true);
+    root.querySelector('.modal-back').onclick = e => {
+      if (e.target.classList.contains('modal-back')) done(false);
+    };
     $('#mCancel').focus();
   });
 }
@@ -62,6 +86,7 @@ function buildNav() {
 function show(view, push = true) {
   if (push && view !== current) historyStack.push(current);
   current = view;
+  viewGen++;
   const meta = VIEWS.find(v => v[0] === view);
   $('#viewTitle').textContent = meta[1];
   $('#viewSub').textContent = meta[2];
@@ -106,10 +131,11 @@ const cleanErr = e => String(e && e.message || e)
   .replace(/^Error invoking remote method '[^']+': Error: /, '');
 
 async function viewOverview() {
+  const gen = viewGen;
   loading('Reading storage…');
   try {
     const o = await api.overview();
-    if (current !== 'overview') return;
+    if (gen !== viewGen) return;
     const root = o.root || { percent: 0, total: 0, used: 0, avail: 0, mount: '/', fstype: '' };
     const circumference = 2 * Math.PI * 72;
     const offset = circumference * (1 - root.percent / 100);
@@ -163,15 +189,17 @@ async function viewOverview() {
     applyDynamicStyles($('#content'));
     $('#openHomeBtn').onclick = () => api.openHome().catch(e => toast(cleanErr(e)));
   } catch (e) {
+    if (gen !== viewGen) return;
     $('#content').innerHTML = `<div class="empty">Could not read storage: ${esc(cleanErr(e))}</div>`;
   }
 }
 
 async function viewFilesystems() {
+  const gen = viewGen;
   loading('Reading filesystems…');
   try {
     const rows = await api.filesystems();
-    if (current !== 'filesystems') return;
+    if (gen !== viewGen) return;
     $('#content').innerHTML = `<div class="card"><div class="table-wrap"><table>
       <thead><tr><th>Mount</th><th>Device / type</th><th>Used</th><th>Free</th><th>Total</th>
       <th class="th-use">Use</th><th>Inodes</th></tr></thead><tbody>
@@ -189,19 +217,22 @@ async function viewFilesystems() {
       a filesystem with no free inodes cannot create new files even when space remains.</p></div>`;
     applyDynamicStyles($('#content'));
   } catch (e) {
+    if (gen !== viewGen) return;
     $('#content').innerHTML = `<div class="empty">${esc(cleanErr(e))}</div>`;
   }
 }
 
 async function viewDevices() {
+  const gen = viewGen;
   loading('Reading block devices…');
   try {
     const [dev, smart] = await Promise.all([api.devices(), api.smart()]);
-    if (current !== 'devices') return;
-    const removable = d => (d.removable || d.hotplug ||
-      /^\/(media|run\/media|mnt)(\/|$)/.test(d.mountpoint || '')) &&
-      ['part', 'disk'].includes(d.type) && d.path &&
-      !['/', '/home', '/boot', '/boot/efi'].includes(d.mountpoint);
+    if (gen !== viewGen) return;
+    // Mirror core.isRemovableMedia: mounted only under a user-media root.
+    const removable = d => ['part', 'disk'].includes(d.type) && d.path &&
+      (d.mountpoint
+        ? /^\/(media|run\/media|mnt)(\/|$)/.test(d.mountpoint)
+        : (d.removable || d.hotplug));
     $('#content').innerHTML = `
       <div class="card"><h3 class="h17">Block devices</h3>
       ${dev.error ? `<p class="sub amber">${esc(dev.error)}</p>` : ''}
@@ -255,25 +286,28 @@ async function viewDevices() {
       try {
         const r = await api.mountAction(device, action);
         toast(r.message || 'Done.');
-        viewDevices();
+        if (current === 'devices') viewDevices();
       } catch (e) { toast(cleanErr(e)); }
     });
   } catch (e) {
+    if (gen !== viewGen) return;
     $('#content').innerHTML = `<div class="empty">${esc(cleanErr(e))}</div>`;
   }
 }
 
 function jobToolbar(idPrefix, extraHtml = '') {
+  const sel = v => jobSelections[idPrefix + 'Mode'] === v ? ' selected' : '';
+  const runningHere = jobRunning && jobKind === idPrefix;
   return `<div class="toolbar">
     <label>Folder <select id="${idPrefix}Mode">
-      <option value="home">Home folder</option>
-      <option value="downloads">Downloads</option>
-      <option value="documents">Documents</option>
-      <option value="pick">Choose a folder…</option>
+      <option value="home"${sel('home')}>Home folder</option>
+      <option value="downloads"${sel('downloads')}>Downloads</option>
+      <option value="documents"${sel('documents')}>Documents</option>
+      <option value="pick"${sel('pick')}>Choose a folder…</option>
     </select></label>${extraHtml}
-    <button class="btn" id="${idPrefix}Btn">${idPrefix === 'analyze' ? 'Analyze' : 'Find duplicates'}</button>
-    <button class="btn danger" id="${idPrefix}Cancel" hidden>Cancel scan</button>
-    <span class="spacer"></span><span class="sub" id="${idPrefix}Status"></span>
+    <button class="btn" id="${idPrefix}Btn" ${jobRunning ? 'disabled' : ''}>${idPrefix === 'analyze' ? 'Analyze' : 'Find duplicates'}</button>
+    <button class="btn danger" id="${idPrefix}Cancel" ${runningHere ? '' : 'hidden'}>Cancel scan</button>
+    <span class="spacer"></span><span class="sub" id="${idPrefix}Status">${runningHere ? 'Scanning…' : ''}</span>
   </div>
   <div class="progress-wrap" id="${idPrefix}Progress" hidden>
     <div class="progress-track"><i id="${idPrefix}Bar"></i></div>
@@ -339,10 +373,11 @@ function viewAnalyzer() {
     ${jobToolbar('analyze')}</div>
     <div id="analyzeOut"></div>`;
   let off = null;
+  $('#analyzeMode').onchange = e => { jobSelections.analyzeMode = e.target.value; };
   $('#analyzeCancel').onclick = () => api.cancel();
   $('#analyzeBtn').onclick = async () => {
     if (jobRunning) return;
-    jobRunning = true;
+    jobRunning = true; jobKind = 'analyze';
     $('#analyzeBtn').disabled = true;
     $('#analyzeCancel').hidden = false;
     $('#analyzeStatus').textContent = 'Scanning…';
@@ -367,6 +402,7 @@ function viewAnalyzer() {
           ${fmtBytes(r.totalBytes)} in ${fmtNum(r.fileCount)} files.
           ${r.errors ? fmtNum(r.errors) + ' unreadable item(s) were skipped and counted. ' : ''}
           ${r.symlinks ? fmtNum(r.symlinks) + ' symbolic link(s) were not followed. ' : ''}
+          ${r.hardlinks ? fmtNum(r.hardlinks) + ' hard link(s) counted once. ' : ''}
           ${r.truncated ? 'The scan reached its file cap, so totals are a lower bound. ' : ''}</p>
         <h2 class="section-title">Top-level folders</h2>
         <div class="card">${treemapHtml(r.topLevel || [])}
@@ -402,7 +438,7 @@ function viewAnalyzer() {
       toast(cleanErr(e));
       $('#analyzeStatus').textContent = '';
     } finally {
-      jobRunning = false;
+      jobRunning = false; jobKind = '';
       if (off) off();
       const btn = $('#analyzeBtn');
       if (btn) { btn.disabled = false; $('#analyzeCancel').hidden = true;
@@ -418,14 +454,17 @@ function viewDuplicates() {
     only identical hashes are grouped. Nothing is deleted automatically. You may reveal a
     file, or move one specific copy to the trash after confirming that exact file.</p>
     ${jobToolbar('dupes', `<label>Minimum size <select id="dupesMin">
-      <option value="1024">1 KB</option><option value="102400">100 KB</option>
-      <option value="1048576">1 MB</option></select></label>`)}</div>
+      <option value="1024"${jobSelections.dupesMin === '1024' ? ' selected' : ''}>1 KB</option>
+      <option value="102400"${jobSelections.dupesMin === '102400' ? ' selected' : ''}>100 KB</option>
+      <option value="1048576"${jobSelections.dupesMin === '1048576' ? ' selected' : ''}>1 MB</option></select></label>`)}</div>
     <div id="dupesOut"></div>`;
   let off = null;
+  $('#dupesMode').onchange = e => { jobSelections.dupesMode = e.target.value; };
+  $('#dupesMin').onchange = e => { jobSelections.dupesMin = e.target.value; };
   $('#dupesCancel').onclick = () => api.cancel();
   $('#dupesBtn').onclick = async () => {
     if (jobRunning) return;
-    jobRunning = true;
+    jobRunning = true; jobKind = 'dupes';
     $('#dupesBtn').disabled = true;
     $('#dupesCancel').hidden = false;
     $('#dupesStatus').textContent = 'Scanning…';
@@ -460,6 +499,7 @@ function viewDuplicates() {
               ${revealBtn(p)}
               <button class="btn ghost small" data-trash-dupe="${esc(p)}">Move to trash…</button>
             </div>`).join('')}
+            ${g.pathsTruncated ? `<div class="sub">Showing the first 100 of ${fmtNum(g.count)} copies.</div>` : ''}
           </div>`).join('') || '<div class="empty">No duplicates found at this minimum size.</div>'}</div>
       </div>`;
       bindReveal($('#dupesOut'));
@@ -481,7 +521,7 @@ function viewDuplicates() {
       toast(cleanErr(e));
       $('#dupesStatus').textContent = '';
     } finally {
-      jobRunning = false;
+      jobRunning = false; jobKind = '';
       if (off) off();
       const btn = $('#dupesBtn');
       if (btn) { btn.disabled = false; $('#dupesCancel').hidden = true;
@@ -491,12 +531,14 @@ function viewDuplicates() {
 }
 
 async function viewCleanup() {
+  const gen = viewGen;
   loading('Scanning cache, thumbnails, and trash (dry-run preview)…');
   try {
     cleanupData = await api.cleanupScan();
-    if (current !== 'cleanup') return;
+    if (gen !== viewGen) return;
     renderCleanup();
   } catch (e) {
+    if (gen !== viewGen) return;
     $('#content').innerHTML = `<div class="empty">${esc(cleanErr(e))}</div>`;
   }
 }
@@ -507,19 +549,25 @@ function renderCleanup() {
       <span class="sub">Dry-run preview. Select items, review the
       exact list, then confirm. Only allowlisted cache and trash paths can be removed.</span>
       <span class="spacer"></span>
-      <button class="btn ghost" id="emptyTrashBtn" ${d.trashCount ? '' : 'disabled'}>Empty trash…</button>
+      <button class="btn ghost" id="emptyTrashBtn" ${(d.categories.find(c => c.id === 'trash') || { items: [] }).items.length ? '' : 'disabled'}>Empty trash…</button>
       <button class="btn danger" id="cleanBtn">Clean selected…</button>
     </div>
     ${d.categories.map(c => `<div class="card cat">
       <div class="cat-head"><div><h3>${esc(c.title)}</h3><p>${esc(c.description)}</p></div>
       <div class="bytes">${fmtBytes(c.bytes)}</div></div>
-      ${c.items.length ? c.items.map(i => `<div class="item">
+      ${c.items.length ? c.items.slice(0, 1000).map(i => `<div class="item">
         <input type="checkbox" data-clean-path="${esc(i.path)}" data-clean-label="${esc(i.label)}"
-          data-clean-bytes="${i.bytes}" aria-label="Select ${esc(i.label)}">
+          data-clean-bytes="${i.bytes}" aria-label="Select ${esc(i.label)}"
+          ${cleanupChecked.has(i.path) ? 'checked' : ''}>
         <label><b>${esc(i.label)}</b><span class="path">${esc(i.path)} · ${fmtNum(i.files)} file(s)</span></label>
         <span class="size">${fmtBytes(i.bytes)}</span></div>`).join('')
         : '<div class="empty pad20">Nothing here.</div>'}
+      ${(c.totalItems || c.items.length) > 1000 ? `<p class="sub">Showing the 1000 largest of ${fmtNum(c.totalItems || c.items.length)} items in this category. Clean some, then refresh to see more.</p>` : ''}
     </div>`).join('')}`;
+  document.querySelectorAll('[data-clean-path]').forEach(cb => cb.onchange = () => {
+    if (cb.checked) cleanupChecked.add(cb.dataset.cleanPath);
+    else cleanupChecked.delete(cb.dataset.cleanPath);
+  });
   const runPlan = async items => {
     if (!items.length) { toast('Select at least one item first.'); return; }
     let plan;
@@ -528,9 +576,10 @@ function renderCleanup() {
     const ok = await confirmModal('Confirm exact cleanup list',
       `<p>Permanently remove these ${fmtNum(plan.count)} item(s), freeing about
        <b>${fmtBytes(plan.bytes)}</b>? This cannot be undone. The plan expires in five minutes.</p>
-       <div class="list">${plan.items.map(i =>
+       <div class="list">${plan.items.slice(0, 200).map(i =>
          `<div>${esc(i.label)} — ${fmtBytes(i.bytes)}<br>
-          <span class="muted">${esc(i.path)}</span></div>`).join('')}</div>`,
+          <span class="muted">${esc(i.path)}</span></div>`).join('')}
+         ${plan.items.length > 200 ? `<div>…and ${fmtNum(plan.items.length - 200)} more item(s), all inside the allowlisted cache/trash folders.</div>` : ''}</div>`,
       'Remove these items', true);
     if (!ok) { toast('Cleanup cancelled. Nothing was removed.'); return; }
     try {
@@ -539,7 +588,8 @@ function renderCleanup() {
       toast(failed.length
         ? `Freed about ${fmtBytes(r.freed)}; ${failed.length} item(s) failed: ${failed[0].error}`
         : `Cleanup complete. Freed about ${fmtBytes(r.freed)}.`);
-      viewCleanup();
+      for (const i of plan.items) cleanupChecked.delete(i.path);
+      if (current === 'cleanup') viewCleanup();
     } catch (e) { toast(cleanErr(e)); }
   };
   $('#cleanBtn').onclick = () => runPlan(
@@ -549,7 +599,8 @@ function renderCleanup() {
   const trashBtn = $('#emptyTrashBtn');
   if (trashBtn) trashBtn.onclick = () => {
     const trashCat = d.categories.find(c => c.id === 'trash');
-    runPlan((trashCat ? trashCat.items : []).map(i =>
+    // Plans are capped at 20000 items; empty in batches, never dead-end.
+    runPlan((trashCat ? trashCat.items : []).slice(0, 20000).map(i =>
       ({ path: i.path, label: i.label, bytes: i.bytes })));
   };
 }
@@ -561,9 +612,9 @@ function viewBenchmark() {
     home folder, then deletes it — including on cancel. Read speed includes the operating
     system page cache, so both numbers are indicative, not laboratory measurements.</p>
     <div class="toolbar">
-      <button class="btn" id="benchBtn">Run benchmark</button>
-      <button class="btn danger" id="benchCancel" hidden>Cancel</button>
-      <span class="spacer"></span><span class="sub" id="benchStatus"></span>
+      <button class="btn" id="benchBtn" ${jobRunning ? 'disabled' : ''}>Run benchmark</button>
+      <button class="btn danger" id="benchCancel" ${jobRunning && jobKind === 'benchmark' ? '' : 'hidden'}>Cancel</button>
+      <span class="spacer"></span><span class="sub" id="benchStatus">${jobRunning && jobKind === 'benchmark' ? 'Running…' : ''}</span>
     </div>
     <div class="progress-wrap" id="benchProgress" hidden>
       <div class="progress-track"><i id="benchBar"></i></div>
@@ -573,7 +624,7 @@ function viewBenchmark() {
   $('#benchCancel').onclick = () => api.cancel();
   $('#benchBtn').onclick = async () => {
     if (jobRunning) return;
-    jobRunning = true;
+    jobRunning = true; jobKind = 'benchmark';
     $('#benchBtn').disabled = true;
     $('#benchCancel').hidden = false;
     $('#benchStatus').textContent = 'Running…';
@@ -600,7 +651,7 @@ function viewBenchmark() {
       toast(cleanErr(e));
       $('#benchStatus').textContent = '';
     } finally {
-      jobRunning = false;
+      jobRunning = false; jobKind = '';
       if (off) off();
       const btn = $('#benchBtn');
       if (btn) { btn.disabled = false; $('#benchCancel').hidden = true;
@@ -646,12 +697,22 @@ $('#backBtn').onclick = () => {
   if (prev) show(prev, false);
   $('#backBtn').hidden = historyStack.length === 0;
 };
-$('#refreshBtn').onclick = () => show(current, false);
+$('#refreshBtn').onclick = () => {
+  // Re-rendering mid-job would wipe the progress and Cancel controls.
+  if (jobRunning) { toast('A disk job is running. Cancel it or wait for it to finish.'); return; }
+  show(current, false);
+};
 const motionBox = $('#reduceMotion');
-if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+let savedMotion = null;
+try { savedMotion = localStorage.getItem('diskforge-reduce-motion'); } catch {}
+if (savedMotion === '1' ||
+    (savedMotion === null && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
   motionBox.checked = true; document.body.classList.add('reduced-motion');
 }
-motionBox.onchange = () => document.body.classList.toggle('reduced-motion', motionBox.checked);
+motionBox.onchange = () => {
+  document.body.classList.toggle('reduced-motion', motionBox.checked);
+  try { localStorage.setItem('diskforge-reduce-motion', motionBox.checked ? '1' : '0'); } catch {}
+};
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { $('#drawer').classList.remove('open'); $('#scrim').hidden = true; }
 });

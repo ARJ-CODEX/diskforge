@@ -6,3 +6,7 @@ rust/target/
 *.deb
 .tmp/
 .sim-home2/
+release/
+.build-tmp/
+.sim-tmp/
+.smoke-home/
