@@ -1,6 +1,6 @@
 # DiskForge User Guide
 
-Version 1.0.3. Download: https://github.com/ARJ-CODEX/diskforge/releases
+Version 1.0.4. Download: https://github.com/ARJ-CODEX/diskforge/releases
 
 Owner: A.R.J  
 Official GitHub: https://github.com/ARJ-CODEX
@@ -120,12 +120,13 @@ Results vary with other system load.
 
 ## Support and Pro
 
-DiskForge is free to use. A paid Pro path and a sponsor path are prepared in
-the architecture — feature entitlements, license-key activation, sponsor
-links, and a crypto payment gateway — but none is active. No checkout, wallet
-address, or license activation exists until A.R.J publishes official details
-through https://github.com/ARJ-CODEX. The free version is complete for storage
-analysis, duplicate finding, safe cleanup, and benchmarking.
+DiskForge is free to use. A paid Pro path is prepared in the architecture —
+feature entitlements and license-key activation — but no Pro checkout or
+license activation is active in this release. The free version is complete
+for storage analysis, duplicate finding, safe cleanup, and benchmarking.
+You can support A.R.J voluntarily through the coffee icon in the app, which
+opens the official donate page: https://arj-donate.pages.dev. No feature is
+locked behind a donation.
 
 ## Contributor credit
 

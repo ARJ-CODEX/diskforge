@@ -691,7 +691,10 @@ function createWindow() {
       contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
     },
   });
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (['https://github.com/ARJ-CODEX', 'https://arj-apps.pages.dev', 'https://arj-donate.pages.dev'].includes(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
   win.webContents.on('will-navigate', e => e.preventDefault());
   backLaw.guard(win);
   win.loadFile(path.join(__dirname, 'index.html'));

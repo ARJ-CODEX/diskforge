@@ -667,18 +667,15 @@ function viewGuide() {
 function viewSupport() {
   $('#content').innerHTML = `<div class="card guide">
     <h3 class="mt0">DiskForge by A.R.J</h3>
-    <p>DiskForge is free to use. A paid Pro path and a sponsor path are prepared in the
-    architecture — feature entitlements, license-key activation, sponsor links, and a crypto
-    payment gateway — but none of them is active yet. No checkout, wallet address, or license
-    activation exists until A.R.J publishes official details, and DiskForge will never invent
-    one. The free version is complete for storage analysis, duplicate finding, safe cleanup,
-    and benchmarking.</p>
+    <p>DiskForge is free to use. A paid Pro path is prepared in the architecture —
+    feature entitlements and license-key activation — but no Pro checkout or license
+    activation is active in this release. The free version is complete for storage
+    analysis, duplicate finding, safe cleanup, and benchmarking.</p>
     <h3>Pro (prepared, not active)</h3>
     <p>Planned Pro capabilities will be announced with the official release. Until then every
     feature in this build is available without payment or an account.</p>
-    <h3>Sponsor (prepared, not active)</h3>
-    <p>Sponsor details will be published only through the official GitHub account:
-    https://github.com/ARJ-CODEX</p>
+    <h3>Sponsor</h3>
+    <p>You can support A.R.J voluntarily through the coffee icon in this app, which opens the official donate page. No feature is locked behind a donation.</p>
     <h3>Contributor credit</h3>
     <p>A verified bug reporter may opt in to be credited by chosen display name and GitHub
     profile as a development contributor. A.R.J remains the owner.</p>
