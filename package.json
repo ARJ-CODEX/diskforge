@@ -91,6 +91,6 @@
     "start": "electron .",
     "test": "node --test tests/*.test.mjs"
   },
-  "version": "1.0.4",
+  "version": "1.0.5",
   "desktopName": "DiskForge"
 }

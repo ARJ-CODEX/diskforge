@@ -666,7 +666,7 @@ function viewGuide() {
 }
 function viewSupport() {
   $('#content').innerHTML = `<div class="card guide">
-    <h3 class="mt0">DiskForge by A.R.J</h3>
+    <h3 class="mt0">DiskForge</h3>
     <p>DiskForge is free to use. A paid Pro path is prepared in the architecture —
     feature entitlements and license-key activation — but no Pro checkout or license
     activation is active in this release. The free version is complete for storage
