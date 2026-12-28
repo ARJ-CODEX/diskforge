@@ -1,6 +1,6 @@
 # DiskForge User Guide
 
-Version 1.0.5. Download: https://github.com/ARJ-CODEX/diskforge/releases
+Version 1.1.2. Download: https://github.com/ARJ-CODEX/diskforge/releases
 
 Owner: A.R.J  
 Official GitHub: https://github.com/ARJ-CODEX
@@ -99,6 +99,41 @@ removed.
   until empty). Emptying is permanent. Very large categories list the
   largest items first; clean some and refresh to see more.
 
+## Insights: history, trend, projection, alerts, reports, finders
+
+DiskForge records a usage snapshot for each filesystem when it reads
+storage, refreshing a point at most every six hours and keeping 400 days.
+Snapshots and alert settings live only in the app's local data folder;
+nothing leaves the computer. The Insights view draws each filesystem's
+trend and reports the 7-day and 30-day change, growth per day (least
+squares over the snapshots), projected use in 30 and 90 days, and — when
+usage is growing — an estimated fill date. Confidence is labelled
+(insufficient, early, fair, good) from snapshot count, span, and fit; a
+projection extends the recent rate and is an estimate, not a promise.
+Shrinking or flat usage projects no fill date.
+
+Low-space alerts use your warning percentage (default 85), critical
+percentage (default 95), and an optional minimum-free amount; inode
+pressure alerts too. Active alerts appear in Overview and Insights.
+Desktop notifications fire once when a filesystem newly crosses a
+threshold or escalates from warning to critical, and re-arm after it
+recovers — the same level never notifies repeatedly. Alerts can be
+disabled entirely.
+
+The storage report — filesystems, alerts, trend and projection, and the
+latest finder counts — saves as CSV or JSON through a save dialog
+(cancelling writes nothing), or prints from the Insights view. CSV cells
+are escaped so paths can never act as spreadsheet formulas.
+
+Finders scan a folder read-only: empty folders (no file, link, or other
+entry anywhere in the subtree; unreadable subtrees are never claimed
+empty), broken symbolic links (target missing or a link loop; links are
+never followed), and the largest files by size × age at a minimum age you
+choose. Select items, preview the exact list, and move them to the trash;
+each item is re-verified (same file, still empty, still broken, unchanged)
+immediately before it moves, and anything that changed is refused. Items
+can be restored from the trash until it is emptied.
+
 ## Benchmark
 
 Runs a sequential write and read-back test on a temporary file in your home
@@ -123,7 +158,8 @@ Results vary with other system load.
 DiskForge is free to use. A paid Pro path is prepared in the architecture —
 feature entitlements and license-key activation — but no Pro checkout or
 license activation is active in this release. The free version is complete
-for storage analysis, duplicate finding, safe cleanup, and benchmarking.
+for storage analysis, duplicate finding, safe cleanup, history and alerts, reports,
+finders, and benchmarking.
 You can support A.R.J voluntarily through the coffee icon in the app, which
 opens the official donate page: https://arj-donate.pages.dev. No feature is
 locked behind a donation.

@@ -1,4 +1,4 @@
-// DiskForge Rust-vs-Node measurement by A.R.J.
+// DiskForge Rust-vs-Node measurement.
 // Usage: node tools/bench.mjs <dir> [runs]
 // Compares analyze + duplicate results for identical output, times both.
 import { createRequire } from 'node:module';

@@ -1,4 +1,4 @@
-// DiskForge seeded test home by A.R.J.
+// DiskForge seeded test home.
 // Usage: node tools/seed.mjs <dir> [fileCount]
 // Creates thousands of files, exact duplicates, sparse/large files, unicode
 // names, an old large file, symlink loops, a cache item, and trash items.
@@ -45,6 +45,9 @@ const oldDate = new Date(Date.now() - 200 * 24 * 3600 * 1000);
 fs.utimesSync(oldPath, oldDate, oldDate);
 // Symlink loop + symlink to a file: must never be followed.
 try { fs.symlinkSync(root, path.join(root, 'Documents/loop')); } catch {}
+mk('Documents/empty-nested/inner');
+try { fs.symlinkSync(path.join(root, 'Documents/does-not-exist.bin'),
+  path.join(root, 'Documents/broken-link.bin')); } catch {}
 try { fs.symlinkSync(path.join(root, 'Documents/dup-a.bin'),
   path.join(root, 'Documents/link-to-dup.bin')); } catch {}
 // Cleanup seeds.

@@ -1,5 +1,5 @@
 'use strict';
-/* DiskForge overflow-audit stub by A.R.J (2026-12-17). Hostile seeded data:
+/* DiskForge overflow-audit stub (2026-12-17). Hostile seeded data:
    long unbroken mount/device/label strings, long paths, huge byte/count
    numbers, so tools/ui-overflow.js can prove nothing overflows its frame. */
 const { contextBridge } = require('electron');

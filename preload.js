@@ -18,6 +18,12 @@ contextBridge.exposeInMainWorld('diskForge', {
   reveal: target => ipcRenderer.invoke('df:reveal', { target }),
   trashDuplicate: target => ipcRenderer.invoke('df:trash-duplicate', { target }),
   openHome: () => ipcRenderer.invoke('df:open-home'),
+  insights: () => ipcRenderer.invoke('df:insights'),
+  alertSettings: settings => ipcRenderer.invoke('df:alert-settings', { settings }),
+  exportReport: format => ipcRenderer.invoke('df:export-report', { format }),
+  printReport: () => ipcRenderer.invoke('df:print-report'),
+  finders: (mode, minAgeDays) => ipcRenderer.invoke('df:finders', { mode, minAgeDays }),
+  trashFinders: paths => ipcRenderer.invoke('df:trash-finders', { paths }),
   onProgress: callback => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('df:progress', listener);

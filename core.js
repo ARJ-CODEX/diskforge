@@ -1,5 +1,5 @@
 'use strict';
-// DiskForge pure logic by A.R.J. No I/O here: parsers, validators, layout math.
+// DiskForge pure logic. No I/O here: parsers, validators, layout math.
 const path = require('path');
 const { StringDecoder } = require('string_decoder');
 
@@ -31,6 +31,48 @@ function percent(used, total) {
 const PSEUDO_FS = new Set(['tmpfs', 'devtmpfs', 'proc', 'sysfs', 'cgroup', 'cgroup2',
   'devpts', 'mqueue', 'securityfs', 'debugfs', 'tracefs', 'configfs', 'fusectl',
   'pstore', 'bpf', 'hugetlbfs', 'autofs', 'binfmt_misc', 'ramfs', 'nsfs', 'efivarfs']);
+// Filesystems that can never gain free space: a mounted ISO/UDF/squashfs
+// image is always 100% used with 0 available, so low-space alerts and
+// usage-history trends for it are permanent false alarms.
+const READONLY_FS = new Set(['iso9660', 'udf', 'squashfs', 'erofs', 'cramfs', 'romfs']);
+function isReadOnlyFs(f) {
+  return !!f && (f.readOnly === true || READONLY_FS.has(String(f.fstype || '').toLowerCase()));
+}
+function isListableMount(mount, fstype) {
+  if (!mount || !mount.startsWith('/')) return false;
+  if (PSEUDO_FS.has(fstype)) return false;
+  if (/^\/(snap|proc|sys|dev|run\/snapd|var\/lib\/snapd)(\/|$)/.test(mount)) return false;
+  if (mount.startsWith('/run/') && mount !== '/run/media' && !mount.startsWith('/run/media/')) return false;
+  return true;
+}
+// /proc/self/mountinfo: id parent major:minor root mountpoint options
+// [optional fields] - fstype source super-options. Mount points escape
+// space/tab/newline/backslash as octal (\040 etc.).
+function parseMountInfo(text) {
+  const map = {};
+  for (const line of String(text || '').split('\n')) {
+    const sep = line.indexOf(' - ');
+    if (sep < 0) continue;
+    const head = line.slice(0, sep).split(' ');
+    const tail = line.slice(sep + 3).split(' ');
+    if (head.length < 6 || tail.length < 2) continue;
+    const mount = head[4].replace(/\\(040|011|012|134)/g,
+      (m, o) => String.fromCharCode(parseInt(o, 8)));
+    if (!mount.startsWith('/')) continue;
+    const fstype = tail[0];
+    const options = head[5].split(',');
+    // Later mounts shadow earlier ones at the same point: keep the last.
+    map[mount] = { mount, fstype, filesystem: tail[1] || '',
+      readOnly: options.includes('ro') || READONLY_FS.has(fstype.toLowerCase()) };
+  }
+  return map;
+}
+function annotateReadOnly(filesystems, mountInfo) {
+  return (filesystems || []).map(f => {
+    const info = mountInfo && mountInfo[f.mount];
+    return { ...f, readOnly: isReadOnlyFs(f) || !!(info && info.readOnly) };
+  });
+}
 function parseDf(text) {
   const rows = [];
   for (const line of String(text || '').trim().split('\n').slice(1)) {
@@ -41,10 +83,9 @@ function parseDf(text) {
     const mount = p.slice(6).join(' ');
     if (!Number.isFinite(total) || total <= 0 || !mount.startsWith('/')) continue;
     if (!Number.isFinite(used) || used < 0 || !Number.isFinite(avail) || avail < 0) continue;
-    if (PSEUDO_FS.has(fstype)) continue;
-    if (/^\/(snap|proc|sys|dev|run\/snapd|var\/lib\/snapd)(\/|$)/.test(mount)) continue;
-    if (mount.startsWith('/run/') && mount !== '/run/media') continue;
-    rows.push({ filesystem, fstype, total, used, avail, mount, percent: percent(used, total) });
+    if (!isListableMount(mount, fstype)) continue;
+    rows.push({ filesystem, fstype, total, used, avail, mount, percent: percent(used, total),
+      readOnly: READONLY_FS.has(fstype.toLowerCase()) });
   }
   // De-duplicate identical mount+filesystem (bind mounts), keep first.
   const seen = new Set();
@@ -122,10 +163,15 @@ function isRemovableMedia(dev) {
   // A removable-flagged device mounted at /var, /home/<user>/data or any
   // other system location is in use by the system and must never be
   // unmounted from here, whatever its removable/hotplug flags say.
+  if (!(dev.removable || dev.hotplug)) return false;
   if (dev.mountpoint) {
-    return /^\/(media|run\/media|mnt)(\/|$)/.test(dev.mountpoint);
+    // A bare /media, /run/media or /mnt is a system mount root, and a
+    // non-removable disk mounted under /mnt is system storage: neither
+    // may be unmounted here. Only removable/hotplug media mounted in a
+    // per-device subdirectory of a user-media root is eligible.
+    return /^\/(media|run\/media|mnt)\/[^/]/.test(dev.mountpoint);
   }
-  return dev.removable || dev.hotplug;
+  return true;
 }
 
 // smartctl -j -H -A : extract only fields that are actually present.
@@ -310,8 +356,233 @@ function usageBand(pct) {
 }
 function sortBySizeDesc(rows) { return [...rows].sort((a, b) => (b.bytes || 0) - (a.bytes || 0)); }
 
+/* ---- Insights: usage history, trend/projection, low-space alerts,
+   exportable reports, finder selection (pure logic, no I/O) ---- */
+const DAY_MS = 86400000;
+const DEFAULT_ALERT_SETTINGS = { enabled: true, warnPercent: 85, criticalPercent: 95, minFreeBytes: 0 };
+function sanitizeAlertSettings(input) {
+  const s = input && typeof input === 'object' ? input : {};
+  let warn = Number.isFinite(Number(s.warnPercent)) ? clamp(Math.round(Number(s.warnPercent)), 50, 99) : 85;
+  let crit = Number.isFinite(Number(s.criticalPercent)) ? clamp(Math.round(Number(s.criticalPercent)), 51, 100) : 95;
+  if (crit <= warn) crit = Math.min(100, warn + 1);
+  if (crit <= warn) warn = crit - 1;
+  const minFree = Number(s.minFreeBytes);
+  return { enabled: s.enabled !== false, warnPercent: warn, criticalPercent: crit,
+    minFreeBytes: Number.isFinite(minFree) && minFree > 0 ? Math.min(Math.floor(minFree), 16 * 1024 ** 4) : 0 };
+}
+function evaluateAlerts(filesystems, settingsInput) {
+  const settings = sanitizeAlertSettings(settingsInput);
+  if (!settings.enabled) return [];
+  const alerts = [];
+  for (const f of filesystems || []) {
+    if (!f || typeof f.mount !== 'string' || !(f.total > 0)) continue;
+    if (isReadOnlyFs(f)) continue; // ISO/UDF/ro mounts can never free space
+    const pct = percent(f.used, f.total);
+    let level = null, reason = '';
+    if (pct >= settings.criticalPercent) { level = 'critical'; reason = `${pct}% used (critical threshold ${settings.criticalPercent}%)`; }
+    else if (pct >= settings.warnPercent) { level = 'warning'; reason = `${pct}% used (warning threshold ${settings.warnPercent}%)`; }
+    if (settings.minFreeBytes > 0 && f.avail < settings.minFreeBytes) {
+      const freeReason = `${formatBytes(f.avail)} free (below your ${formatBytes(settings.minFreeBytes)} minimum)`;
+      if (!level) { level = 'warning'; reason = freeReason; }
+      else reason += '; ' + freeReason;
+      if (f.avail === 0) level = 'critical';
+    }
+    if (f.inodePercent != null && f.inodePercent >= settings.criticalPercent) {
+      const r = `inodes ${f.inodePercent}% used`;
+      level = 'critical'; reason = reason ? reason + '; ' + r : r;
+    } else if (f.inodePercent != null && f.inodePercent >= settings.warnPercent && !level) {
+      level = 'warning'; reason = `inodes ${f.inodePercent}% used`;
+    }
+    if (level) alerts.push({ mount: f.mount, filesystem: String(f.filesystem || ''), level,
+      percent: pct, avail: f.avail, total: f.total, used: f.used, reason });
+  }
+  return alerts.sort((a, b) => (a.level === b.level ? b.percent - a.percent : a.level === 'critical' ? -1 : 1));
+}
+const ALERT_RANK = { none: 0, warning: 1, critical: 2 };
+function alertTransitions(previousLevels, alerts) {
+  const prev = previousLevels && typeof previousLevels === 'object' ? previousLevels : {};
+  const levels = {}; const notify = [];
+  for (const a of alerts || []) {
+    levels[a.mount] = a.level;
+    if ((ALERT_RANK[a.level] || 0) > (ALERT_RANK[prev[a.mount]] || 0)) notify.push(a);
+  }
+  return { levels, notify };
+}
+function sanitizeHistory(input, now = Date.now()) {
+  const out = {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return out;
+  for (const [mount, entry] of Object.entries(input).slice(0, 512)) {
+    if (typeof mount !== 'string' || !mount.startsWith('/') || mount.length > 512) continue;
+    if (!entry || typeof entry !== 'object' || !Array.isArray(entry.points)) continue;
+    const byTime = new Map();
+    for (const p of entry.points.slice(-2000)) {
+      if (!p || !Number.isFinite(p.t) || p.t <= 0 || p.t > now + DAY_MS) continue;
+      if (![p.total, p.used, p.avail].every(v => Number.isFinite(v) && v >= 0) || !(p.total > 0)) continue;
+      byTime.set(Math.round(p.t), { t: Math.round(p.t), total: p.total,
+        used: Math.min(p.used, p.total), avail: p.avail, percent: percent(p.used, p.total),
+        inodePercent: Number.isFinite(p.inodePercent) ? clamp(p.inodePercent, 0, 100) : null });
+    }
+    const points = [...byTime.values()].sort((a, b) => a.t - b.t).slice(-1000);
+    if (points.length) out[mount] = { filesystem: String(entry.filesystem || '').slice(0, 256),
+      fstype: String(entry.fstype || '').slice(0, 32), points };
+  }
+  return out;
+}
+function appendUsageSnapshot(historyInput, filesystems, now = Date.now(), opts = {}) {
+  const minInterval = opts.minIntervalMs != null ? opts.minIntervalMs : 6 * 3600 * 1000;
+  const retention = opts.retentionMs != null ? opts.retentionMs : 400 * DAY_MS;
+  const history = sanitizeHistory(historyInput, now);
+  let changed = false;
+  for (const f of filesystems || []) {
+    if (!f || typeof f.mount !== 'string' || !f.mount.startsWith('/') || !(f.total > 0)) continue;
+    if (isReadOnlyFs(f)) continue; // no trend/projection for ro images
+    const entry = history[f.mount] || { filesystem: '', fstype: '', points: [] };
+    // A mount point reused by a different filesystem (removable media)
+    // must not inherit the previous filesystem's trend.
+    if (entry.filesystem && f.filesystem && entry.filesystem !== String(f.filesystem))
+      entry.points = [];
+    entry.filesystem = String(f.filesystem || '').slice(0, 256);
+    entry.fstype = String(f.fstype || '').slice(0, 32);
+    const point = { t: now, total: f.total, used: f.used, avail: f.avail,
+      percent: percent(f.used, f.total),
+      inodePercent: Number.isFinite(f.inodePercent) ? f.inodePercent : null };
+    const last = entry.points[entry.points.length - 1];
+    if (last && now - last.t < minInterval) {
+      // Refresh values in place but keep the original timestamp: moving
+      // t forward on every visit would keep a frequently-opened app at
+      // one point forever and no trend would ever form.
+      if (last.used !== point.used || last.total !== point.total ||
+          last.avail !== point.avail || last.inodePercent !== point.inodePercent) {
+        entry.points[entry.points.length - 1] = { ...point, t: last.t }; changed = true;
+      }
+    } else { entry.points.push(point); changed = true; }
+    entry.points = entry.points.filter(p => now - p.t <= retention).slice(-1000);
+    history[f.mount] = entry;
+  }
+  return { history, changed };
+}
+function trendProjection(pointsInput, now = Date.now()) {
+  const points = (pointsInput || []).filter(p => p && Number.isFinite(p.t) && Number.isFinite(p.used))
+    .slice().sort((a, b) => a.t - b.t);
+  const base = { points: points.length, spanDays: 0, slopeBytesPerDay: null,
+    delta7Days: null, delta30Days: null, projectedUsed30Days: null, projectedUsed90Days: null,
+    daysToFull: null, fullDate: null, confidence: 'insufficient', r2: null,
+    reason: 'Keep DiskForge in use: a trend needs snapshots at least a day apart.' };
+  if (points.length < 2) return base;
+  const first = points[0], last = points[points.length - 1];
+  const spanDays = (last.t - first.t) / DAY_MS;
+  base.spanDays = Math.round(spanDays * 10) / 10;
+  const deltaNear = days => {
+    const target = last.t - days * DAY_MS;
+    let best = null;
+    for (const p of points) if (!best || Math.abs(p.t - target) < Math.abs(best.t - target)) best = p;
+    return best && Math.abs(best.t - target) <= 2 * DAY_MS && best.t < last.t ? last.used - best.used : null;
+  };
+  base.delta7Days = deltaNear(7); base.delta30Days = deltaNear(30);
+  if (spanDays < 1) return base;
+  // Least-squares slope of used bytes against days since the first point.
+  const xs = points.map(p => (p.t - first.t) / DAY_MS), ys = points.map(p => p.used);
+  const mx = xs.reduce((a, v) => a + v, 0) / xs.length;
+  const my = ys.reduce((a, v) => a + v, 0) / ys.length;
+  let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < xs.length; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; syy += (ys[i] - my) ** 2; }
+  if (!sxx) return base;
+  const slope = sxy / sxx;
+  const r2 = syy > 0 ? clamp((sxy * sxy) / (sxx * syy), 0, 1) : 1;
+  base.slopeBytesPerDay = Math.round(slope);
+  base.r2 = Math.round(r2 * 100) / 100;
+  base.projectedUsed30Days = Math.max(0, Math.round(last.used + slope * 30));
+  base.projectedUsed90Days = Math.max(0, Math.round(last.used + slope * 90));
+  if (slope > 0 && Number.isFinite(last.avail)) {
+    base.daysToFull = Math.floor(last.avail / slope);
+    base.fullDate = last.t + base.daysToFull * DAY_MS;
+  }
+  base.confidence = points.length >= 8 && spanDays >= 14 && r2 >= 0.6 ? 'good'
+    : points.length >= 3 && spanDays >= 3 ? 'fair' : 'early';
+  base.reason = slope > 0 ? 'Projection extends the recent growth rate; it is an estimate, not a promise.'
+    : slope < 0 ? 'Usage is shrinking at the recent rate, so no fill date is projected.'
+    : 'Usage is flat at the recent rate, so no fill date is projected.';
+  return base;
+}
+function csvCell(value) {
+  let s = value == null ? '' : String(value);
+  // Spreadsheet formula injection: a mount/path starting with = + - @ or a
+  // control char must stay text when the CSV is opened in a spreadsheet.
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function buildReport(input = {}) {
+  const generatedAt = Number.isFinite(input.generatedAt) ? input.generatedAt : Date.now();
+  const settings = sanitizeAlertSettings(input.settings);
+  const filesystems = (input.filesystems || []).map(f => ({
+    mount: String(f.mount || ''), filesystem: String(f.filesystem || ''), fstype: String(f.fstype || ''),
+    totalBytes: f.total || 0, usedBytes: f.used || 0, freeBytes: f.avail || 0,
+    usedPercent: percent(f.used, f.total),
+    inodePercent: Number.isFinite(f.inodePercent) ? f.inodePercent : null }));
+  const history = sanitizeHistory(input.history, generatedAt);
+  const trends = Object.entries(history).map(([mount, e]) => ({ mount,
+    filesystem: e.filesystem, fstype: e.fstype, snapshots: e.points.length,
+    firstSnapshot: e.points[0] ? new Date(e.points[0].t).toISOString() : null,
+    lastSnapshot: e.points.length ? new Date(e.points[e.points.length - 1].t).toISOString() : null,
+    ...trendProjection(e.points, generatedAt),
+    fullDate: (() => { const p = trendProjection(e.points, generatedAt);
+      return p.fullDate ? new Date(p.fullDate).toISOString() : null; })() }));
+  return { app: 'DiskForge', version: String(input.version || ''), owner: 'A.R.J',
+    generatedAt: new Date(generatedAt).toISOString(), alertSettings: settings,
+    alerts: evaluateAlerts(input.filesystems || [], settings), filesystems, trends,
+    finders: input.finders && typeof input.finders === 'object' ? input.finders : null };
+}
+function reportToCsv(report) {
+  const lines = [['DiskForge storage report'], ['Generated', report.generatedAt],
+    ['Version', report.version], [],
+    ['Mount', 'Filesystem', 'Type', 'Total bytes', 'Used bytes', 'Free bytes', 'Used %', 'Inode %', 'Alert']];
+  const alertByMount = new Map((report.alerts || []).map(a => [a.mount, a]));
+  for (const f of report.filesystems || []) {
+    const a = alertByMount.get(f.mount);
+    lines.push([f.mount, f.filesystem, f.fstype, f.totalBytes, f.usedBytes, f.freeBytes,
+      f.usedPercent, f.inodePercent == null ? '' : f.inodePercent,
+      a ? `${a.level}: ${a.reason}` : '']);
+  }
+  lines.push([], ['Trend and projection'],
+    ['Mount', 'Snapshots', 'Span days', 'Growth bytes/day', 'Change 7d bytes', 'Change 30d bytes',
+     'Projected used 30d bytes', 'Projected used 90d bytes', 'Days to full', 'Projected full date', 'Confidence']);
+  for (const t of report.trends || []) {
+    lines.push([t.mount, t.snapshots, t.spanDays, t.slopeBytesPerDay == null ? '' : t.slopeBytesPerDay,
+      t.delta7Days == null ? '' : t.delta7Days, t.delta30Days == null ? '' : t.delta30Days,
+      t.projectedUsed30Days == null ? '' : t.projectedUsed30Days,
+      t.projectedUsed90Days == null ? '' : t.projectedUsed90Days,
+      t.daysToFull == null ? '' : t.daysToFull, t.fullDate || '', t.confidence]);
+  }
+  if (report.finders) {
+    const fd = report.finders;
+    lines.push([], ['Finders'], ['Folder', fd.root || ''], ['Minimum age days', fd.minAgeDays == null ? '' : fd.minAgeDays],
+      ['Empty folders', fd.emptyDirCount == null ? '' : fd.emptyDirCount],
+      ['Broken symbolic links', fd.brokenLinkCount == null ? '' : fd.brokenLinkCount],
+      ['Largest-by-age files', fd.oldFileCount == null ? '' : fd.oldFileCount],
+      ['Largest-by-age bytes', fd.oldFileBytes == null ? '' : fd.oldFileBytes],
+      ['Scan truncated', fd.truncated ? 'yes' : 'no'], ['Unreadable items', fd.errors == null ? '' : fd.errors]);
+  }
+  return lines.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}
+function dedupeFinderSelection(items) {
+  const seen = new Set(); const clean = [];
+  for (const i of items || []) {
+    if (!i || typeof i.path !== 'string' || i.path.length > 4096 || i.path.includes('\0')) continue;
+    const normalized = path.resolve(i.path);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    clean.push({ ...i, path: normalized });
+  }
+  clean.sort((a, b) => a.path.length - b.path.length);
+  return clean.filter((item, idx) =>
+    !clean.slice(0, idx).some(parent => item.path.startsWith(parent.path + path.sep)));
+}
+
 module.exports = { formatBytes, clamp, percent, parseDf, parseDfInodes, mergeInodes,
+  isReadOnlyFs, isListableMount, parseMountInfo, annotateReadOnly,
   validateDevicePath, flattenLsblk, isRemovableMedia, parseSmart,
   categoryForName, extensionOf, cleanRoots, isSafeCleanTarget, isSafeScanRoot,
   treemapLayout, duplicateGroups, dedupeCleanItems, benchmarkStats, usageBand, sortBySizeDesc,
-  createUtf8Decoder };
+  createUtf8Decoder, DEFAULT_ALERT_SETTINGS, sanitizeAlertSettings, evaluateAlerts,
+  alertTransitions, sanitizeHistory, appendUsageSnapshot, trendProjection,
+  csvCell, buildReport, reportToCsv, dedupeFinderSelection };

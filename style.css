@@ -220,4 +220,23 @@ main{min-height:0;overflow-y:auto;padding-bottom:32px;scrollbar-gutter:stable}
 
 @media(min-width:901px){:root{--arj-strip:0px}}
 body:has(#drawer.open){--arj-strip:0px}
-body:has(#drawer.open)
+/* Insights: alerts, trend sparkline, settings inputs, print report */
+.alert-card{border-color:rgba(240,166,60,.55);margin-top:16px}
+.spark{width:100%;height:64px;display:block;background:#0d0d10;border:1px solid var(--line);border-radius:12px}
+input[type=number]{background:var(--panel);border:1px solid var(--line);color:var(--text);
+  border-radius:12px;padding:10px 12px;font-size:14px;width:110px;max-width:100%}
+input[type=number]:focus{outline:2px solid var(--gold);outline-offset:2px}
+.gap8{gap:8px}
+.toolbar label{min-width:0;overflow-wrap:anywhere}
+@media print{
+  #drawer,header,#toast,#modalRoot,.toolbar button,.btn,#scrim{display:none!important}
+  body{background:#fff;color:#000;overflow:visible}
+  #app{display:block;height:auto}
+  main{overflow:visible;padding:0}
+  #content{overflow:visible;padding:0}
+  .card{background:#fff;color:#000;border:1px solid #999;box-shadow:none;break-inside:avoid;animation:none}
+  .card h3,.h17,.sub,.card .sub,.guide p{color:#222}
+  .spark{background:#fff}
+  .item:hover{background:none}
+  input[type=checkbox],input[type=number],select{display:none}
+}

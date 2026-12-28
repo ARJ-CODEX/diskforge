@@ -1,4 +1,4 @@
-// DiskForge scanner by A.R.J.
+// DiskForge scanner.
 // Modes (JSON lines on stdout; progress lines first, one result line last):
 //   analyze <root> <maxFiles>
 //   dupes   <root> <minSize> <maxFiles>

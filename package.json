@@ -46,12 +46,12 @@
     "linux": {
       "artifactName": "DiskForge-${version}-linux-${arch}.${ext}",
       "category": "System",
-      "description": "DiskForge by A.R.J: filesystems and inodes, block devices, SMART health, space analyzer with treemap, SHA-256 duplicate finder, preview-first safe cleanup, trash management, removable-media mount, and sequential benchmark. https://github.com/ARJ-CODEX",
+      "description": "DiskForge: filesystems and inodes, block devices, SMART health, space analyzer with treemap, SHA-256 duplicate finder, preview-first safe cleanup, trash management, removable-media mount, usage history and trend projection, low-space alerts, CSV/JSON/print reports, empty-folder/broken-link/largest-by-age finders, and sequential benchmark. https://github.com/ARJ-CODEX",
       "desktop": {
         "entry": {
           "Categories": "System;Utility;FileTools;",
-          "Comment": "Ubuntu storage analysis, duplicates, cleanup, and drive health by A.R.J",
-          "Keywords": "disk;storage;duplicates;cleanup;smart;benchmark;ubuntu;",
+          "Comment": "Ubuntu storage analysis, duplicates, cleanup, history, alerts, and drive health",
+          "Keywords": "disk;storage;duplicates;cleanup;smart;benchmark;history;alerts;report;ubuntu;",
           "Name": "DiskForge",
           "StartupWMClass": "DiskForge"
         }
@@ -59,7 +59,7 @@
       "icon": "icon-512.png",
       "maintainer": "A.R.J <ARJ-CODEX@users.noreply.github.com>",
       "syncDesktopName": true,
-      "synopsis": "Ubuntu storage analysis, duplicates, safe cleanup, and drive health by A.R.J.",
+      "synopsis": "Ubuntu storage analysis, duplicates, safe cleanup, history, alerts, reports, and drive health.",
       "target": [
         {
           "arch": [
@@ -77,7 +77,7 @@
     },
     "productName": "DiskForge"
   },
-  "description": "DiskForge by A.R.J: Ubuntu storage analysis, filesystems, devices, SMART health, duplicates, safe cleanup, and benchmark.",
+  "description": "DiskForge: Ubuntu storage analysis, filesystems, devices, SMART health, duplicates, safe cleanup, usage history with trend projection, low-space alerts, exportable reports, finders, and benchmark.",
   "devDependencies": {
     "electron": "^35.0.0",
     "electron-builder": "^26.0.0"
@@ -91,6 +91,6 @@
     "start": "electron .",
     "test": "node --test tests/*.test.mjs"
   },
-  "version": "1.0.5",
+  "version": "1.1.2",
   "desktopName": "DiskForge"
 }

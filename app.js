@@ -22,6 +22,7 @@ const VIEWS = [
   ['analyzer', 'Space analyzer', 'Where the space in a folder goes'],
   ['duplicates', 'Duplicate finder', 'Identical files by SHA-256 hash'],
   ['cleanup', 'Cleanup', 'Preview first, clean only what you select'],
+  ['insights', 'Insights', 'History, trend, alerts, reports, finders'],
   ['benchmark', 'Benchmark', 'Sequential speed on a temporary file'],
   ['guide', 'Guide', 'How DiskForge works'],
   ['support', 'Support and Pro', 'Sponsor and Pro path'],
@@ -33,7 +34,7 @@ let jobRunning = false;
 let jobKind = '';
 let viewGen = 0; // bumped on every navigation; stale async results check it
 const cleanupChecked = new Set(); // selections survive navigation/refresh
-const jobSelections = { analyzeMode: 'home', dupesMode: 'home', dupesMin: '1024' };
+const jobSelections = { analyzeMode: 'home', dupesMode: 'home', dupesMin: '1024', findersMode: 'home', findersAge: '90' };
 
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
@@ -94,7 +95,7 @@ function show(view, push = true) {
   buildNav();
   $('#drawer').classList.remove('open'); $('#scrim').hidden = true;
   ({ overview: viewOverview, filesystems: viewFilesystems, devices: viewDevices,
-     analyzer: viewAnalyzer, duplicates: viewDuplicates, cleanup: viewCleanup,
+     analyzer: viewAnalyzer, duplicates: viewDuplicates, cleanup: viewCleanup, insights: viewInsights,
      benchmark: viewBenchmark, guide: viewGuide, support: viewSupport }[view])();
 }
 const meter = pct =>
@@ -166,6 +167,7 @@ async function viewOverview() {
           </div>
         </div>
       </div>
+      ${alertBanner(o.alerts)}
       <div class="grid mt16">
         ${fsCard('Root filesystem', o.root)}
         ${o.homeFs && o.homeFs.mount !== (o.root && o.root.mount) ? fsCard('Home filesystem', o.homeFs) : ''}
@@ -230,8 +232,8 @@ async function viewDevices() {
     if (gen !== viewGen) return;
     // Mirror core.isRemovableMedia: mounted only under a user-media root.
     const removable = d => ['part', 'disk'].includes(d.type) && d.path &&
-      (d.mountpoint
-        ? /^\/(media|run\/media|mnt)(\/|$)/.test(d.mountpoint)
+      ((d.removable || d.hotplug) && d.mountpoint
+        ? /^\/(media|run\/media|mnt)\/[^/]/.test(d.mountpoint)
         : (d.removable || d.hotplug));
     $('#content').innerHTML = `
       <div class="card"><h3 class="h17">Block devices</h3>
@@ -305,7 +307,7 @@ function jobToolbar(idPrefix, extraHtml = '') {
       <option value="documents"${sel('documents')}>Documents</option>
       <option value="pick"${sel('pick')}>Choose a folder…</option>
     </select></label>${extraHtml}
-    <button class="btn" id="${idPrefix}Btn" ${jobRunning ? 'disabled' : ''}>${idPrefix === 'analyze' ? 'Analyze' : 'Find duplicates'}</button>
+    <button class="btn" id="${idPrefix}Btn" ${jobRunning ? 'disabled' : ''}>${{ analyze: 'Analyze', dupes: 'Find duplicates', finders: 'Run finders' }[idPrefix] || 'Scan'}</button>
     <button class="btn danger" id="${idPrefix}Cancel" ${runningHere ? '' : 'hidden'}>Cancel scan</button>
     <span class="spacer"></span><span class="sub" id="${idPrefix}Status">${runningHere ? 'Scanning…' : ''}</span>
   </div>
@@ -660,6 +662,213 @@ function viewBenchmark() {
   };
 }
 
+const alertBanner = alerts => (alerts && alerts.length) ? `
+  <div class="card alert-card" role="alert"><h3 class="h17">Low-space alerts</h3>
+  ${alerts.map(a => `<div class="item"><label><b>${esc(a.mount)}</b>
+    <span class="path">${esc(a.reason)} · ${fmtBytes(a.avail)} free of ${fmtBytes(a.total)}</span></label>
+    <span class="pill ${a.level === 'critical' ? 'bad' : 'warn'}">${esc(a.level)}</span></div>`).join('')}
+  <p class="sub">Thresholds and desktop notifications are configured in Insights.</p></div>` : '';
+function sparkline(points) {
+  if (!points || points.length < 2)
+    return '<div class="empty pad20">One snapshot so far. A trend line appears after snapshots at least a day apart.</div>';
+  const pcts = points.map(p => p.percent);
+  const min = Math.min(...pcts), max = Math.max(...pcts), span = Math.max(max - min, 1);
+  const coords = points.map((p, i) =>
+    `${(100 * i / (points.length - 1)).toFixed(1)},${(30 - 26 * (p.percent - min) / span).toFixed(1)}`).join(' ');
+  return `<svg class="spark" viewBox="0 0 100 32" preserveAspectRatio="none" role="img"
+    aria-label="Usage trend from ${min}% to ${max}%">
+    <polyline points="${coords}" fill="none" stroke="#e8b93e" stroke-width="1.6"/></svg>
+    <div class="sub fs12">${fmtDate(points[0].t)} (${min}%) to ${fmtDate(points[points.length - 1].t)} (${max}%)</div>`;
+}
+function projectionText(p) {
+  if (!p || p.slopeBytesPerDay == null) return esc(p ? p.reason : '');
+  const dir = p.slopeBytesPerDay > 0 ? 'growing' : p.slopeBytesPerDay < 0 ? 'shrinking' : 'flat';
+  let text = `Usage is ${dir} by about ${fmtBytes(Math.abs(p.slopeBytesPerDay))} per day ` +
+    `(${fmtNum(p.points)} snapshots over ${p.spanDays} days, confidence: ${p.confidence}). `;
+  if (p.delta7Days != null) text += `Change in the last 7 days: ${p.delta7Days >= 0 ? '+' : '−'}${fmtBytes(Math.abs(p.delta7Days))}. `;
+  if (p.delta30Days != null) text += `Change in the last 30 days: ${p.delta30Days >= 0 ? '+' : '−'}${fmtBytes(Math.abs(p.delta30Days))}. `;
+  text += `Projected used in 30 days: ${fmtBytes(p.projectedUsed30Days)}; in 90 days: ${fmtBytes(p.projectedUsed90Days)}. `;
+  text += p.daysToFull != null
+    ? `At this rate it fills in about ${fmtNum(p.daysToFull)} days (around ${fmtDate(p.fullDate)}). ${p.reason}`
+    : p.reason;
+  return esc(text);
+}
+let insightsDirty = false;
+async function viewInsights() {
+  const gen = viewGen;
+  loading('Reading usage history, alerts, and trends…');
+  try {
+    const d = await api.insights();
+    if (gen !== viewGen) return;
+    insightsDirty = false;
+    const s = d.settings;
+    $('#content').innerHTML = `
+      <p id="insightsSummary" class="sub">${fmtNum(d.trends.length)} filesystem(s) tracked ·
+        ${fmtNum(d.alerts.length)} active low-space alert(s). A snapshot is recorded when
+        DiskForge reads storage, at most one refreshed point per filesystem every six hours,
+        kept for 400 days on this computer only.</p>
+      ${alertBanner(d.alerts)}
+      <div class="card mt16" id="alertSettings"><h3 class="h17">Low-space alerts</h3>
+        <p class="sub">Desktop notifications fire once when a filesystem newly crosses a
+        threshold or escalates from warning to critical — never repeatedly for the same level.</p>
+        <div class="toolbar">
+          <label class="switch-row gap8"><span>Alerts enabled</span>
+            <input type="checkbox" id="alertEnabled" ${s.enabled ? 'checked' : ''}></label>
+          <label>Warning at % <input type="number" id="alertWarn" min="50" max="99" value="${s.warnPercent}"></label>
+          <label>Critical at % <input type="number" id="alertCrit" min="51" max="100" value="${s.criticalPercent}"></label>
+          <label>Minimum free (GB, 0 = off) <input type="number" id="alertMinFree" min="0" step="0.5"
+            value="${s.minFreeBytes ? Math.round(s.minFreeBytes / 1000000000 * 10) / 10 : 0}"></label>
+          <button class="btn" id="alertSaveBtn">Save alert settings</button>
+        </div>
+        <div class="toolbar">
+          <span class="sub">Exportable storage report (filesystems, alerts, trend and projection${d.finders ? ', latest finder counts' : ''}):</span>
+          <button class="btn ghost" id="exportCsvBtn">Save CSV report…</button>
+          <button class="btn ghost" id="exportJsonBtn">Save JSON report…</button>
+          <button class="btn ghost" id="printReportBtn">Print this report…</button>
+        </div></div>
+      <h2 class="section-title">Usage history, trend, and projection</h2>
+      ${d.trends.map(t => `<div class="card mt16"><h3 class="h17">${esc(t.mount)}
+        <span class="sub">${esc(t.filesystem)} · ${esc(t.fstype)} · ${fmtNum(t.points.length)} snapshot(s) shown</span></h3>
+        ${sparkline(t.points)}
+        <p class="sub">${projectionText(t.projection)}</p></div>`).join('')
+        || '<div class="card"><div class="empty">No snapshots yet.</div></div>'}
+      <h2 class="section-title">Finders: empty folders, broken links, largest by age</h2>
+      <div class="card"><p class="sub">Read-only scan. Empty folders contain nothing in their
+        whole subtree; broken symbolic links point at a missing target or loop; largest-by-age
+        ranks old files by size × age. Select items to preview the exact list, then move them
+        to the trash (recoverable until the trash is emptied). Every item is re-verified
+        immediately before it moves; anything that changed is refused.</p>
+      ${jobToolbar('finders', `<label>Minimum age <select id="findersAge">
+        ${[0, 30, 90, 180, 365].map(v => `<option value="${v}"${String(jobSelections.findersAge) === String(v) ? ' selected' : ''}>${v === 0 ? 'Any age' : v + ' days'}</option>`).join('')}
+        </select></label>`)}
+      <div id="findersOut"></div></div>`;
+    for (const id of ['alertEnabled', 'alertWarn', 'alertCrit', 'alertMinFree'])
+      $('#' + id).onchange = () => { insightsDirty = true; };
+    $('#alertSaveBtn').onclick = async () => {
+      try {
+        await api.alertSettings({ enabled: $('#alertEnabled').checked,
+          warnPercent: Number($('#alertWarn').value),
+          criticalPercent: Number($('#alertCrit').value),
+          minFreeBytes: Math.round((Number($('#alertMinFree').value) || 0) * 1000000000) });
+        insightsDirty = false;
+        toast('Alert settings saved.');
+        if (current === 'insights') viewInsights();
+      } catch (e) { toast(cleanErr(e)); }
+    };
+    const doExport = async format => {
+      try {
+        const r = await api.exportReport(format);
+        toast(r.cancelled ? 'Report export cancelled. Nothing was written.'
+          : `Report saved to ${r.path} (${fmtBytes(r.bytes)}).`);
+      } catch (e) { toast(cleanErr(e)); }
+    };
+    $('#exportCsvBtn').onclick = () => doExport('csv');
+    $('#exportJsonBtn').onclick = () => doExport('json');
+    $('#printReportBtn').onclick = async () => {
+      try {
+        const r = await api.printReport();
+        if (!r.ok && !r.cancelled) toast(r.error || 'Printing failed.');
+      } catch (e) { toast(cleanErr(e)); }
+    };
+    wireFinders();
+  } catch (e) {
+    if (gen !== viewGen) return;
+    $('#content').innerHTML = `<div class="empty">${esc(cleanErr(e))}</div>`;
+  }
+}
+function wireFinders() {
+  let off = null;
+  $('#findersMode').onchange = e => { jobSelections.findersMode = e.target.value; };
+  $('#findersAge').onchange = e => { jobSelections.findersAge = e.target.value; };
+  $('#findersCancel').onclick = () => api.cancel();
+  $('#findersBtn').onclick = async () => {
+    if (jobRunning) return;
+    jobRunning = true; jobKind = 'finders';
+    $('#findersBtn').disabled = true;
+    $('#findersCancel').hidden = false;
+    $('#findersStatus').textContent = 'Scanning…';
+    off = wireProgress('finders');
+    try {
+      const r = await api.finders($('#findersMode').value, Number($('#findersAge').value));
+      if (current !== 'insights') return;
+      if (r.cancelledPick) { $('#findersStatus').textContent = 'Folder choice cancelled.'; return; }
+      if (r.cancelled) {
+        $('#findersOut').innerHTML = '<p class="m0">Scan cancelled. Nothing was changed.</p>';
+        return;
+      }
+      const section = (title, items, total, truncatedNote, row) => `
+        <h3 class="h17 mt16">${esc(title)} (${fmtNum(total)})</h3>
+        ${items.length ? items.map(row).join('') : '<div class="empty pad20">None found.</div>'}
+        ${truncatedNote ? `<p class="sub">${esc(truncatedNote)}</p>` : ''}`;
+      const checkRow = (i, detail, size) => `<div class="item">
+        <input type="checkbox" data-finder-path="${esc(i.path)}" aria-label="Select ${esc(i.path)}">
+        <label><span class="mono break-all">${esc(i.path)}</span>
+        <span class="path">${detail}</span></label>
+        <span class="size">${size}</span>${i.kind === 'broken-link' ? '' : revealBtn(i.path)}</div>`;
+      $('#findersOut').innerHTML = `<div id="findersResult">
+        <p id="findersSummary" class="sub">${fmtNum(r.emptyDirCount)} empty folder(s),
+          ${fmtNum(r.brokenLinkCount)} broken symbolic link(s),
+          ${fmtNum(r.oldFileCount)} file(s) at or over ${fmtNum(r.minAgeDays)} days old
+          (${fmtBytes(r.oldFileBytes)}) in ${esc(r.root)}.
+          ${r.errors ? fmtNum(r.errors) + ' unreadable item(s) were skipped; nothing unreadable is claimed empty or broken. ' : ''}
+          ${r.truncated ? 'A safety cap was reached, so results may be incomplete. ' : ''}</p>
+        <div class="toolbar"><button class="btn danger" id="trashFindersBtn">Preview and move selected to trash…</button>
+          <span class="sub" id="finderSelCount">Nothing selected.</span></div>
+        ${section('Empty folders', r.emptyDirs, r.emptyDirCount,
+          r.emptyDirsTruncated ? `Showing the first 200 of ${fmtNum(r.emptyDirCount)} empty folders. Move some, then scan again.` : '',
+          i => checkRow(i, i.nestedEmpty ? 'contains only empty folders' : 'completely empty', '0 B'))}
+        ${section('Broken symbolic links', r.brokenLinks, r.brokenLinkCount,
+          r.brokenLinksTruncated ? `Showing the first 200 of ${fmtNum(r.brokenLinkCount)} broken links. Move some, then scan again.` : '',
+          i => checkRow(i, `${esc(i.reason)} · points to ${esc(i.target)}`, '0 B'))}
+        ${section('Largest files by age (size × age)', r.oldFiles, r.oldFileCount,
+          r.oldFilesTruncated ? `Showing the top 100 of ${fmtNum(r.oldFileCount)} old files by size × age.` : '',
+          i => checkRow(i, `${fmtNum(i.ageDays)} days old · modified ${fmtDate(i.mtimeMs)}`, fmtBytes(i.bytes)))}
+      </div>`;
+      bindReveal($('#findersOut'));
+      const updateCount = () => {
+        const n = document.querySelectorAll('[data-finder-path]:checked').length;
+        $('#finderSelCount').textContent = n ? `${fmtNum(n)} item(s) selected.` : 'Nothing selected.';
+      };
+      document.querySelectorAll('[data-finder-path]').forEach(cb => cb.onchange = updateCount);
+      $('#trashFindersBtn').onclick = async () => {
+        const paths = [...document.querySelectorAll('[data-finder-path]:checked')]
+          .map(cb => cb.dataset.finderPath);
+        if (!paths.length) { toast('Select at least one item first.'); return; }
+        const ok = await confirmModal('Move selected items to trash?',
+          `<p>Move exactly these ${fmtNum(paths.length)} item(s) to the trash?
+           They can be restored until the trash is emptied. Each item is re-verified
+           first; anything that changed since the scan is refused.</p>
+           <div class="list mono break-all">${paths.slice(0, 100).map(p => `<div>${esc(p)}</div>`).join('')}
+           ${paths.length > 100 ? `<div>…and ${fmtNum(paths.length - 100)} more item(s).</div>` : ''}</div>`,
+          'Move to trash', false);
+        if (!ok) { toast('Cancelled. Nothing was moved.'); return; }
+        try {
+          const res = await api.trashFinders(paths);
+          const failed = res.results.filter(x => !x.ok);
+          for (const x of res.results) if (x.ok) {
+            const cb = document.querySelector(`[data-finder-path="${CSS.escape(x.path)}"]`);
+            if (cb) cb.closest('.item').remove();
+          }
+          updateCount();
+          toast(failed.length
+            ? `Moved ${fmtNum(res.moved)} item(s); ${fmtNum(failed.length)} refused: ${failed[0].error}`
+            : `Moved ${fmtNum(res.moved)} item(s) to trash, freeing about ${fmtBytes(res.freed)}.`);
+        } catch (e) { toast(cleanErr(e)); }
+      };
+      $('#findersStatus').textContent = 'Scan complete.';
+    } catch (e) {
+      toast(cleanErr(e));
+      const st = $('#findersStatus'); if (st) st.textContent = '';
+    } finally {
+      jobRunning = false; jobKind = '';
+      if (off) off();
+      const btn = $('#findersBtn');
+      if (btn) { btn.disabled = false; $('#findersCancel').hidden = true;
+        const p = $('#findersProgress'); if (p) p.hidden = true; }
+    }
+  };
+}
+
 function viewGuide() {
   $('#content').innerHTML = `<div class="card guide">${window.DF_GUIDE.map(([t, b]) =>
     `<h3>${esc(t)}</h3><p>${esc(b)}</p>`).join('')}</div>`;
@@ -793,6 +1002,8 @@ function backLawWatch(bridge, check) {
 }
 
 backLawWatch(window.diskForge, () => ({
+  dirty: !!insightsDirty,
   running: !!jobRunning,
-  detail: jobRunning ? 'A disk job is running.' : '',
+  detail: jobRunning ? 'A disk job is running.'
+    : insightsDirty ? 'Alert settings have unsaved changes.' : '',
 }));

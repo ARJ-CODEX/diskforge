@@ -1,7 +1,7 @@
 'use strict';
-// DiskForge main process by A.R.J. Sandboxed renderer, narrow validated IPC,
+// DiskForge main process. Sandboxed renderer, narrow validated IPC,
 // no shell anywhere: every external tool is spawned with an argument array.
-const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Notification } = require('electron');
 const { installBackLaw, killChildrenAndWait, waitUntil, killChildTree, watchChildExit } = require('./back-law');
 const fs = require('fs');
 const fsp = require('fs/promises');
@@ -20,6 +20,9 @@ let activeJob = null; // {id, kind, token, child}
 let lastDevices = [];
 let lastDupePaths = new Map(); // path -> {size, hash, siblings} from latest dupes scan
 let cleanupScanBusy = false;
+let lastFinderItems = new Map(); // path -> item from latest finder scan
+let lastFinderRoot = '';
+let lastFinderSummary = null;
 let smartBusy = false;
 let jobSeq = 0;
 
@@ -140,13 +143,212 @@ function runScanner(args, job, timeoutMs = 600000) {
   });
 }
 
+
+/* ---- Insights state: usage history + alert settings, persisted in the
+   app's userData folder. Writes are atomic (temp file + rename) and
+   serialized; a corrupt file is quarantined, never silently overwritten. */
+let insightsState = null;
+let insightsWriteChain = Promise.resolve();
+function insightsPath() { return path.join(app.getPath('userData'), 'insights.json'); }
+async function loadInsights() {
+  if (insightsState) return insightsState;
+  let raw = null;
+  try { raw = await fsp.readFile(insightsPath(), 'utf8'); } catch {}
+  if (raw == null) {
+    insightsState = { settings: core.sanitizeAlertSettings(), history: {}, alertLevels: {} };
+    return insightsState;
+  }
+  try {
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('bad shape');
+    insightsState = { settings: core.sanitizeAlertSettings(data.settings),
+      history: core.sanitizeHistory(data.history),
+      alertLevels: data.alertLevels && typeof data.alertLevels === 'object' ? data.alertLevels : {} };
+  } catch {
+    const quarantine = insightsPath() + '.corrupt-' + Date.now();
+    await fsp.rename(insightsPath(), quarantine).catch(() => {});
+    insightsState = { settings: core.sanitizeAlertSettings(), history: {}, alertLevels: {} };
+  }
+  return insightsState;
+}
+function saveInsights() {
+  const snapshot = JSON.stringify({ version: 1, ...insightsState });
+  insightsWriteChain = insightsWriteChain.then(async () => {
+    const file = insightsPath();
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    const tmp = file + '.tmp-' + crypto.randomBytes(6).toString('hex');
+    await fsp.writeFile(tmp, snapshot, { mode: 0o600 });
+    await fsp.rename(tmp, file);
+  }).catch(() => {});
+  return insightsWriteChain;
+}
+// Record a usage snapshot, evaluate low-space alerts, and notify only on
+// escalation (warning -> critical, or newly crossing) so alerts never spam.
+async function recordUsage(fsList) {
+  const state = await loadInsights();
+  const { history, changed } = core.appendUsageSnapshot(state.history, fsList);
+  state.history = history;
+  const alerts = core.evaluateAlerts(fsList, state.settings);
+  const { levels, notify } = core.alertTransitions(state.alertLevels, alerts);
+  const levelsChanged = JSON.stringify(levels) !== JSON.stringify(state.alertLevels);
+  state.alertLevels = levels;
+  if (changed || levelsChanged) await saveInsights();
+  if (state.settings.enabled && notify.length && Notification.isSupported()) {
+    for (const a of notify.slice(0, 3)) {
+      try {
+        const n = new Notification({
+          title: a.level === 'critical' ? 'DiskForge: storage critical' : 'DiskForge: low storage',
+          body: `${a.mount}: ${a.reason}. ${core.formatBytes(a.avail)} free.`,
+        });
+        n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
+        n.show();
+      } catch {}
+    }
+  }
+  return { alerts, settings: state.settings, history: state.history };
+}
+async function insights() {
+  const fsList = await filesystems();
+  const { alerts, settings, history } = await recordUsage(fsList);
+  const trends = Object.entries(history).map(([mount, e]) => ({
+    mount, filesystem: e.filesystem, fstype: e.fstype,
+    points: e.points.slice(-180), projection: core.trendProjection(e.points),
+  })).sort((a, b) => (a.mount === '/' ? -1 : b.mount === '/' ? 1 : a.mount.localeCompare(b.mount)));
+  return { filesystems: fsList, alerts, settings, trends, generatedAt: Date.now(),
+    finders: lastFinderSummary };
+}
+async function saveAlertSettings(input) {
+  const state = await loadInsights();
+  state.settings = core.sanitizeAlertSettings(input);
+  await saveInsights();
+  return insights();
+}
+async function exportReport(format) {
+  if (!['csv', 'json'].includes(format)) throw new Error('Choose CSV or JSON.');
+  const fsList = await filesystems();
+  const { history, settings } = await recordUsage(fsList);
+  const report = core.buildReport({ generatedAt: Date.now(),
+    version: app.getVersion(), filesystems: fsList, history, settings,
+    finders: lastFinderSummary });
+  const stamp = new Date().toISOString().slice(0, 10);
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Save DiskForge storage report',
+    defaultPath: path.join(HOME, `diskforge-report-${stamp}.${format}`),
+    filters: [{ name: format.toUpperCase(), extensions: [format] }],
+  });
+  if (r.canceled || !r.filePath) return { cancelled: true };
+  let target = r.filePath;
+  if (!target.toLowerCase().endsWith('.' + format)) target += '.' + format;
+  const body = format === 'csv' ? core.reportToCsv(report) : JSON.stringify(report, null, 2) + '\n';
+  const tmp = path.join(path.dirname(target),
+    '.diskforge-report-' + crypto.randomBytes(6).toString('hex') + '.tmp');
+  try {
+    await fsp.writeFile(tmp, body, { mode: 0o600 });
+    await fsp.rename(tmp, target);
+  } catch (e) {
+    await fsp.rm(tmp, { force: true }).catch(() => {});
+    throw new Error('Could not save the report there: ' + String(e.message || e));
+  }
+  return { ok: true, path: target, bytes: Buffer.byteLength(body) };
+}
+function printReport() {
+  return new Promise(resolve => {
+    if (!win || win.isDestroyed()) return resolve({ ok: false, error: 'Window is not available.' });
+    win.webContents.print({ printBackground: false }, (success, failureReason) => {
+      resolve(success ? { ok: true }
+        : { ok: false, error: failureReason === 'cancelled' ? '' : String(failureReason || 'Printing failed.') ,
+            cancelled: failureReason === 'cancelled' });
+    });
+  });
+}
+async function trashFinderItems(paths) {
+  return withDiskClaim('trash-finders', async () => {
+    if (!Array.isArray(paths) || !paths.length) throw new Error('Select at least one item first.');
+    if (paths.length > 500) throw new Error('Too many items at once (over 500). Move them in batches.');
+    const known = [];
+    const results = [];
+    for (const p of paths) {
+      const item = typeof p === 'string' ? lastFinderItems.get(p) : null;
+      if (!item) results.push({ path: String(p || ''), ok: false,
+        error: 'Only items from the latest finder scan can be moved here. Scan again.' });
+      else known.push(item);
+    }
+    let freed = 0;
+    const deduped = core.dedupeFinderSelection(known);
+    const movedPaths = new Set();
+    for (const item of deduped) {
+      const check = await scan.verifyFinderItem(item, lastFinderRoot);
+      if (!check.ok) { results.push({ path: item.path, ok: false, error: check.error }); continue; }
+      try {
+        await shell.trashItem(check.path);
+        freed += item.bytes || 0;
+        lastFinderItems.delete(item.path);
+        movedPaths.add(item.path);
+        results.push({ path: item.path, ok: true });
+      } catch (e) {
+        results.push({ path: item.path, ok: false, error: String(e.message || e) });
+      }
+    }
+    // Descendants covered by a moved ancestor went with it: report them
+    // moved and drop them from the authorized set instead of leaving
+    // stale rows that can only fail later.
+    for (const item of known) {
+      if (deduped.some(d => d.path === item.path)) continue;
+      const ancestorMoved = [...movedPaths].some(a => item.path.startsWith(a + path.sep));
+      if (ancestorMoved) {
+        lastFinderItems.delete(item.path);
+        results.push({ path: item.path, ok: true, covered: true });
+      } else {
+        results.push({ path: item.path, ok: false,
+          error: 'Covered by a selected folder that was not moved. Scan again.' });
+      }
+    }
+    return { freed, results, moved: results.filter(r => r.ok).length };
+  });
+}
+
 async function filesystems() {
-  const [df, dfi] = await Promise.all([
-    run('df', ['-P', '-B1', '-T'], 15000),
-    run('df', ['-Pi'], 15000),
-  ]);
-  if (df.code !== 0) throw new Error('Filesystem listing is not available on this system.');
-  return core.mergeInodes(core.parseDf(df.out), core.parseDfInodes(dfi.out));
+  // Probe each mount separately with a short timeout: one hung NFS/CIFS
+  // mount must not stall or sink the whole listing (a single global df
+  // blocks on statfs of the dead mount until killed, losing everything).
+  // A mount that does not answer in time is omitted, the rest are shown.
+  let mountInfo = {};
+  try { mountInfo = core.parseMountInfo(await fsp.readFile('/proc/self/mountinfo', 'utf8')); }
+  catch { /* fall through to the global listing below */ }
+  const mounts = Object.values(mountInfo)
+    .filter(m => core.isListableMount(m.mount, m.fstype)).slice(0, 256);
+  if (!mounts.length) {
+    const [df, dfi] = await Promise.all([
+      run('df', ['-l', '-P', '-B1', '-T'], 15000),
+      run('df', ['-l', '-Pi'], 15000),
+    ]);
+    if (df.code !== 0) throw new Error('Filesystem listing is not available on this system.');
+    return core.annotateReadOnly(
+      core.mergeInodes(core.parseDf(df.out), core.parseDfInodes(dfi.out)), mountInfo);
+  }
+  const rows = [], inodeMap = {};
+  let next = 0;
+  async function worker() {
+    while (next < mounts.length) {
+      const m = mounts[next++];
+      const [df, dfi] = await Promise.all([
+        run('df', ['-P', '-B1', '-T', '--', m.mount], 3000),
+        run('df', ['-Pi', '--', m.mount], 3000),
+      ]);
+      if (df.code === 0) rows.push(...core.parseDf(df.out));
+      if (dfi.code === 0) Object.assign(inodeMap, core.parseDfInodes(dfi.out));
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(16, mounts.length) }, worker));
+  if (!rows.length) throw new Error('Filesystem listing is not available on this system.');
+  // Re-run the shared de-duplication/sort over the per-mount rows.
+  const seen = new Set();
+  const deduped = rows.filter(r => {
+    const k = r.mount + '\0' + r.filesystem;
+    if (seen.has(k)) return false;
+    seen.add(k); return true;
+  }).sort((a, b) => (a.mount === '/' ? -1 : b.mount === '/' ? 1 : b.total - a.total));
+  return core.annotateReadOnly(core.mergeInodes(deduped, inodeMap), mountInfo);
 }
 async function devices() {
   const r = await run('lsblk', ['-J', '-b', '-o',
@@ -218,8 +420,15 @@ async function cleanRootChildren(dir) {
     const realHome = await fsp.realpath(HOME);
     const realDir = await fsp.realpath(dir);
     if (!core.cleanRoots(realHome).includes(realDir)) return [];
-    return (await fsp.readdir(dir, { withFileTypes: true }))
+    const children = (await fsp.readdir(dir, { withFileTypes: true }))
       .filter(e => !e.isSymbolicLink()).map(e => path.join(dir, e.name));
+    // Never list/offer an item that is or contains a nested/bind mount:
+    // sizing it would count another filesystem and removing it would
+    // delete that filesystem's contents.
+    const safe = [];
+    for (const child of children)
+      if (!(await scan.hasForeignMount(child))) safe.push(child);
+    return safe;
   } catch { return []; }
 }
 
@@ -335,6 +544,8 @@ async function executePlanClaimed(planId) {
             targetStat.dev !== rootStat.dev)
           throw new Error('Refused mounted filesystem inside the cleanup area.');
       }
+      if (await scan.hasForeignMount(realTarget))
+        throw new Error('Refused mounted filesystem inside the cleanup area.');
       await fsp.rm(realTarget, { recursive: true, force: false });
       freed += item.bytes || 0;
       results.push({ label: item.label, ok: true });
@@ -389,6 +600,20 @@ async function startJobClaimed(kind, mode, extra, claim) {
       if (!result) {
         result = await scan.analyze(root, { token: job.token,
           onProgress: p => sendProgress({ jobId: job.id, kind, type: 'progress', ...p }) });
+      }
+    } else if (kind === 'finders') {
+      lastFinderItems = new Map(); lastFinderRoot = root; lastFinderSummary = null;
+      const minAgeDays = [0, 30, 90, 180, 365].includes(extra.minAgeDays) ? extra.minAgeDays : 90;
+      result = await scan.finders(root, { minAgeDays, token: job.token,
+        onProgress: p => sendProgress({ jobId: job.id, kind, type: 'progress', ...p }) });
+      if (result && !result.cancelled) {
+        lastFinderItems = new Map();
+        for (const item of [...result.emptyDirs, ...result.brokenLinks, ...result.oldFiles])
+          lastFinderItems.set(item.path, item);
+        lastFinderSummary = { root, minAgeDays, scannedAt: new Date().toISOString(),
+          emptyDirCount: result.emptyDirCount, brokenLinkCount: result.brokenLinkCount,
+          oldFileCount: result.oldFileCount, oldFileBytes: result.oldFileBytes,
+          truncated: result.truncated, errors: result.errors };
       }
     } else if (kind === 'dupes') {
       lastDupePaths = new Map(); // only the latest scan may authorize trashing
@@ -516,6 +741,7 @@ async function sweepStaleBenchFiles() {
 
 async function overview() {
   const [fsList, dev, trash] = await Promise.all([filesystems(), devices(), trashInfo()]);
+  const { alerts } = await recordUsage(fsList);
   const root = fsList.find(f => f.mount === '/') || fsList[0] || null;
   const home = fsList
     .filter(f => f.mount === '/' || HOME === f.mount || HOME.startsWith(f.mount + '/'))
@@ -524,7 +750,7 @@ async function overview() {
     deviceCount: dev.devices.filter(d => d.type === 'disk').length,
     partitionCount: dev.devices.filter(d => d.type === 'part').length,
     mountToolAvailable: dev.mountToolAvailable,
-    trashBytes: trash.bytes, trashCount: trash.count,
+    trashBytes: trash.bytes, trashCount: trash.count, alerts,
     scanner: scannerPath() ? 'Rust scanner' : 'Node fallback' };
 }
 
@@ -584,6 +810,10 @@ handle('df:cleanup-plan', async ({ items }) => {
     if (!i.realPath || !core.isSafeCleanTarget(realHome, i.realPath))
       throw new Error('Blocked unsafe path: ' + i.label);
   }
+  for (const i of clean) {
+    if (await scan.hasForeignMount(i.realPath))
+      throw new Error('Refused mounted filesystem inside the cleanup area: ' + i.label);
+  }
   const sizes = await dirSizes(clean.map(i => i.path));
   for (let idx = 0; idx < clean.length; idx++) {
     clean[idx].bytes = sizes[idx] ? sizes[idx].bytes || 0 : 0;
@@ -599,6 +829,14 @@ handle('df:cleanup-execute', ({ planId }) => backLawTrack(() => executePlan(Stri
 handle('df:mount-action', ({ devicePath, action }) =>
   backLawTrack(() => mountAction(String(devicePath), String(action))));
 handle('df:benchmark', () => benchmark());
+handle('df:insights', () => insights());
+handle('df:alert-settings', ({ settings }) => saveAlertSettings(settings));
+handle('df:export-report', ({ format }) => exportReport(String(format || '')));
+handle('df:print-report', () => printReport());
+handle('df:finders', ({ mode, minAgeDays }) => startJob('finders',
+  ['home', 'pick', 'downloads', 'documents'].includes(mode) ? mode : 'home',
+  { minAgeDays: Number(minAgeDays) }));
+handle('df:trash-finders', ({ paths }) => backLawTrack(() => trashFinderItems(paths)));
 handle('df:reveal', async ({ target }) => {
   const p = String(target || '');
   if (!path.isAbsolute(p) || p.includes('\0') || !core.isSafeScanRoot(p)) {
@@ -692,7 +930,7 @@ function createWindow() {
     },
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (['https://github.com/ARJ-CODEX', 'https://arj-apps.pages.dev', 'https://arj-donate.pages.dev'].includes(url)) shell.openExternal(url);
+    if (['https://github.com/ARJ-CODEX', 'https://github.com/ARJ-CODEX/', 'https://arj-apps.pages.dev', 'https://arj-apps.pages.dev/', 'https://arj-donate.pages.dev', 'https://arj-donate.pages.dev/'].includes(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', e => e.preventDefault());
@@ -782,6 +1020,47 @@ async function runSmoke() {
       `document.querySelector('#benchResult')?.textContent || ''`);
     results.benchFileCleaned = !(await fsp.readdir(HOME))
       .some(n => n.startsWith('.diskforge-bench-'));
+    await clickView('insights');
+    results.insightsLoaded = await waitFor(`document.querySelector('#alertSettings')`, 30000);
+    results.insightsText = await js(`document.querySelector('#insightsSummary')?.textContent || ''`);
+    results.exportButtons = await js(
+      `['exportCsvBtn','exportJsonBtn','printReportBtn'].every(id => document.getElementById(id))`);
+    await js(`document.querySelector('#findersBtn').click()`);
+    results.findersLoaded = await waitFor(`document.querySelector('#findersResult')`, 120000);
+    results.findersText = await js(
+      `document.querySelector('#findersSummary')?.textContent || ''`);
+    results.finderRows = await js(
+      `document.querySelectorAll('[data-finder-path]').length`);
+    const selectBroken = `[...document.querySelectorAll('[data-finder-path]')]
+      .filter(cb => cb.dataset.finderPath.endsWith('broken-link.bin'))
+      .forEach(cb => { if(!cb.checked) cb.click(); })`;
+    await js(selectBroken);
+    await js(`document.querySelector('#trashFindersBtn').click()`);
+    results.finderConfirmShown = await waitFor(`document.querySelector('#mOk')`, 10000);
+    await js(`document.querySelector('#mCancel').click()`);
+    await sleep(500);
+    // lstat, not existsSync: existsSync follows the link and a broken
+    // link always reports missing.
+    results.brokenSurvivedCancel = !!fs.lstatSync(
+      path.join(HOME, 'Documents', 'broken-link.bin'), { throwIfNoEntry: false });
+    await js(selectBroken);
+    await js(`document.querySelector('#trashFindersBtn').click()`);
+    await waitFor(`document.querySelector('#mOk')`, 10000);
+    await js(`document.querySelector('#mOk').click()`);
+    await sleep(2000);
+    results.brokenMovedToTrash = !fs.lstatSync(
+      path.join(HOME, 'Documents', 'broken-link.bin'), { throwIfNoEntry: false });
+    results.finderToast = await js(`document.querySelector('#toast').textContent`);
+    await win.setSize(860, 560);
+    await sleep(600);
+    results.overflowMin = await js(
+      `document.documentElement.scrollWidth>document.documentElement.clientWidth`);
+    await js(`document.documentElement.style.fontSize='20px'`);
+    await sleep(400);
+    results.overflowLargeFont = await js(
+      `document.documentElement.scrollWidth>document.documentElement.clientWidth`);
+    await js(`document.documentElement.style.fontSize=''`);
+    await win.setSize(1180, 800);
     for (const v of ['guide', 'support', 'overview', 'analyzer', 'overview']) {
       await clickView(v);
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DiskForge icon by A.R.J: flat 2D, no white, transparent outside a glossy
+"""DiskForge icon: flat 2D, no white, transparent outside a glossy
 black frame inset to ~75% of the canvas so launcher masks never crop it."""
 from PIL import Image, ImageDraw
 import math, os
