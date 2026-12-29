@@ -117,7 +117,7 @@ test('projection: linear growth, flat, shrinking, insufficient, confidence', () 
 
 test('report: CSV escaping, formula injection, JSON shape, finder section', () => {
   const now = 200 * DAY;
-  const report = core.buildReport({ generatedAt: now, version: '1.1.2',
+  const report = core.buildReport({ generatedAt: now, version: '1.1.3',
     filesystems: [{ mount: '/media/data', filesystem: '=cmd,"x"', fstype: 'ext4',
       total: 1000, used: 960, avail: 40, inodePercent: 5 }],
     history: { '/media/data': { filesystem: '/dev/x', fstype: 'ext4', points: [
@@ -247,12 +247,12 @@ test('wiring: IPC allowlist, preload, view, print CSS, version, no credit phrase
   assert.match(app, /exportCsvBtn/);
   assert.match(read('style.css'), /@media print/);
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.version, '1.1.2');
+  assert.equal(pkg.version, '1.1.3');
   for (const f of ['app.js', 'main.js', 'core.js', 'scan.js', 'index.html',
     'README.md', 'GUIDE.md', 'guide.js', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'package.json'])
     assert.doesNotMatch(read(f), /by A\.R\.J/i, f + ' must not carry the credit phrase');
   assert.match(read('index.html'), /© A\.R\.J/);
-  assert.match(read('GUIDE.md'), /Version 1.1.2/);
+  assert.match(read('GUIDE.md'), /Version 1.1.3/);
   assert.match(read('guide.js'), /Finders/);
 });
 

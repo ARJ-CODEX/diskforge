@@ -55,14 +55,14 @@ test('fresh3: hung mount cannot sink listing (per-mount probe wiring)', () => {
 
 test('fresh3: version aligned everywhere incl. Cargo.lock, bin present', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.version, '1.1.2');
+  assert.equal(pkg.version, '1.1.3');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '1.1.2');
-  assert.equal(lock.packages[''].version, '1.1.2');
-  assert.match(read('rust/Cargo.toml'), /version = "1\.1\.2"/);
-  assert.match(read('rust/Cargo.lock'), /name = "diskforge-scan"\nversion = "1\.1\.2"/);
-  assert.match(read('GUIDE.md'), /Version 1\.1\.2/);
-  assert.match(read('RELEASE_NOTES.md'), /# DiskForge 1\.1\.2/);
+  assert.equal(lock.version, '1.1.3');
+  assert.equal(lock.packages[''].version, '1.1.3');
+  assert.match(read('rust/Cargo.toml'), /version = "1\.1\.3"/);
+  assert.match(read('rust/Cargo.lock'), /name = "diskforge-scan"\nversion = "1\.1\.3"/);
+  assert.match(read('GUIDE.md'), /Version 1\.1\.3/);
+  assert.match(read('RELEASE_NOTES.md'), /# DiskForge 1\.1\.3/);
   const bin = path.join(root, 'bin/diskforge-scan');
   assert.ok(fs.existsSync(bin) && fs.statSync(bin).size > 100000, 'bundled Rust helper exists');
   fs.accessSync(bin, fs.constants.X_OK);

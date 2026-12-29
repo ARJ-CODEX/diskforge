@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.3 — 2026-12-29
+
+- Fixed Linux `.deb` install permissions: installed directories are now 755, files 644 and executables 755, so normal (non-root) users can launch DiskForge without "Permission denied".
+
 ## 1.1.2
 
 - Filesystem listing probes each mount separately with a short timeout,

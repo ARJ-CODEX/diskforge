@@ -91,13 +91,13 @@ test('fresh2: no dangling CSS selector swallowing alert-card rule', () => {
   assert.match(css, /\.alert-card\{border-color/);
 });
 
-test('fresh2: trailing-slash A.R.J icon links and version 1.1.2 aligned', () => {
+test('fresh2: trailing-slash A.R.J icon links and version 1.1.3 aligned', () => {
   const main = read('main.js');
   for (const u of ['https://github.com/ARJ-CODEX/', 'https://arj-apps.pages.dev/',
     'https://arj-donate.pages.dev/']) assert.ok(main.includes("'" + u + "'"), u);
-  assert.equal(JSON.parse(read('package.json')).version, '1.1.2');
-  assert.match(read('rust/Cargo.toml'), /version = "1\.1\.2"/);
+  assert.equal(JSON.parse(read('package.json')).version, '1.1.3');
+  assert.match(read('rust/Cargo.toml'), /version = "1\.1\.3"/);
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '1.1.2');
-  assert.equal(lock.packages[''].version, '1.1.2');
+  assert.equal(lock.version, '1.1.3');
+  assert.equal(lock.packages[''].version, '1.1.3');
 });

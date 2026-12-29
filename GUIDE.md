@@ -1,6 +1,6 @@
 # DiskForge User Guide
 
-Version 1.1.2. Download: https://github.com/ARJ-CODEX/diskforge/releases
+Version 1.1.3. Download: https://github.com/ARJ-CODEX/diskforge/releases
 
 Owner: A.R.J  
 Official GitHub: https://github.com/ARJ-CODEX

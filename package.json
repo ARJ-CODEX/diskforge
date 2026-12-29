@@ -75,7 +75,8 @@
         }
       ]
     },
-    "productName": "DiskForge"
+    "productName": "DiskForge",
+    "afterPack": "scripts/after-pack.js"
   },
   "description": "DiskForge: Ubuntu storage analysis, filesystems, devices, SMART health, duplicates, safe cleanup, usage history with trend projection, low-space alerts, exportable reports, finders, and benchmark.",
   "devDependencies": {
@@ -87,10 +88,10 @@
   "name": "diskforge",
   "private": true,
   "scripts": {
-    "dist:linux": "electron-builder --linux AppImage deb --x64",
+    "dist:linux": "umask 022 && electron-builder --linux AppImage deb --x64",
     "start": "electron .",
     "test": "node --test tests/*.test.mjs"
   },
-  "version": "1.1.2",
+  "version": "1.1.3",
   "desktopName": "DiskForge"
 }
